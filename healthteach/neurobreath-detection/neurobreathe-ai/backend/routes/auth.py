@@ -3,7 +3,8 @@ NeuroBreathe AI - Authentication API Endpoints
 Endpoints for user registration, login, profile check, and logout.
 """
 
-from typing import Optional, Dict, Any
+import logging
+from typing import Optional, Dict, Any, Literal
 from fastapi import APIRouter, HTTPException, Header, Query
 from pydantic import BaseModel, EmailStr, Field
 
@@ -17,18 +18,26 @@ from backend.database import (
 )
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
+logger = logging.getLogger(__name__)
 
 class RegisterRequest(BaseModel):
-    email: str = Field(..., description="Patient / Clinician email address")
-    password: str = Field(..., min_length=5, description="Account password (min 5 characters)")
+    email: EmailStr = Field(..., description="Patient / Clinician email address")
+    password: str = Field(..., min_length=8, max_length=128, description="Account password (8-128 characters)")
     full_name: str = Field(..., min_length=2, description="Full patient or clinician name")
     age: Optional[int] = Field(50, ge=1, le=120, description="Age in years")
     gender: Optional[str] = Field("Unspecified", description="Biological Sex / Gender")
-    role: Optional[str] = Field("Clinician", description="User role or medical specialty")
+    role: Literal[
+        "Clinician",
+        "Neurologist",
+        "Pulmonologist",
+        "Nurse Practitioner",
+        "Clinical Researcher",
+        "Patient / Family"
+    ] = Field("Clinician", description="Self-selected account role; professional credentials are not verified")
     clinic: Optional[str] = Field("NeuroBreathe Clinic", description="Clinic or Hospital affiliation")
 
 class LoginRequest(BaseModel):
-    email: str
+    email: EmailStr
     password: str
 
 def extract_token(authorization: Optional[str] = None, token_param: Optional[str] = None) -> Optional[str]:
@@ -41,9 +50,6 @@ def extract_token(authorization: Optional[str] = None, token_param: Optional[str
 async def register(req: RegisterRequest):
     """Registers a new user and returns authentication token."""
     email_clean = req.email.strip().lower()
-    if "@" not in email_clean or "." not in email_clean:
-        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
-
     existing = get_user_by_email(email_clean)
     if existing:
         raise HTTPException(
@@ -78,8 +84,9 @@ async def register(req: RegisterRequest):
             "token": token,
             "user": user
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Registration failed: {str(e)}")
+    except Exception:
+        logger.exception("Registration failed")
+        raise HTTPException(status_code=500, detail="Registration failed. Please try again.")
 
 @router.post("/login")
 async def login(req: LoginRequest):

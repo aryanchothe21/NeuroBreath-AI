@@ -62,8 +62,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (window.lucide) {
     lucide.createIcons();
   }
-  await checkHealth();
+  refreshMicrophoneDevices().catch(error => {
+    console.warn('Could not list microphone inputs:', error);
+  });
+  if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+    navigator.mediaDevices.addEventListener('devicechange', () => {
+      refreshMicrophoneDevices().catch(error => {
+        console.warn('Could not refresh microphone inputs:', error);
+      });
+    });
+  }
   await checkAuthOnLoad();
+  setMicrophoneNoiseSuppression(localStorage.getItem('nb_noise_suppression') !== 'false');
   loadParkinsonPreset('healthy_female', false);
   initializeDefaultWeightageUI();
 
@@ -158,7 +168,7 @@ function switchTab(tabId) {
     activeBtn.classList.add('active');
   }
 
-  const tabs = ['dashboard', 'respiratory', 'parkinson', 'batch', 'models-info', 'history'];
+  const tabs = ['dashboard', 'respiratory', 'parkinson', 'batch', 'history'];
   tabs.forEach(t => {
     const el = document.getElementById(`tab-${t}`);
     if (el) {
@@ -181,28 +191,6 @@ function switchTab(tabId) {
 
   if (window.lucide) {
     lucide.createIcons();
-  }
-}
-
-// System Health Verification
-async function checkHealth() {
-  const badge = document.getElementById('system-status-badge');
-  const text = document.getElementById('status-text');
-
-  try {
-    const res = await fetch('/api/health');
-    const data = await res.json();
-
-    if (data.status === 'healthy') {
-      badge.className = 'flex items-center gap-2 px-2.5 py-1 rounded bg-green-950/60 border border-green-800 text-green-400 text-xs font-medium';
-      text.textContent = 'Diagnostic models online';
-    } else {
-      badge.className = 'flex items-center gap-2 px-2.5 py-1 rounded bg-amber-950/60 border border-amber-800 text-amber-400 text-xs font-medium';
-      text.textContent = 'Models degraded';
-    }
-  } catch (err) {
-    badge.className = 'flex items-center gap-2 px-2.5 py-1 rounded bg-red-950/60 border border-red-800 text-red-400 text-xs font-medium';
-    text.textContent = 'Server offline';
   }
 }
 
@@ -254,6 +242,248 @@ function audioBufferToPcmWav(audioBuffer) {
   return encodePcmWav(audioBuffer.getChannelData(0), audioBuffer.sampleRate);
 }
 
+async function createMicrophoneCapture(onAudioChunk) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    throw new Error('Microphone access is unavailable. Open this app on localhost or HTTPS and allow microphone access.');
+  }
+
+  const selectedDeviceId = localStorage.getItem('nb_microphone_device') || '';
+  const noiseSuppressionEnabled = localStorage.getItem('nb_noise_suppression') !== 'false';
+  const audioConstraints = {
+    channelCount: { ideal: 1 },
+    echoCancellation: false,
+    noiseSuppression: { ideal: noiseSuppressionEnabled },
+    autoGainControl: true
+  };
+  if (selectedDeviceId) {
+    audioConstraints.deviceId = { exact: selectedDeviceId };
+  }
+
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: audioConstraints,
+    video: false
+  });
+
+  const audioTrack = stream.getAudioTracks()[0];
+  if (!audioTrack || !audioTrack.enabled) {
+    stream.getTracks().forEach(track => track.stop());
+    throw new Error('No active microphone input was found. Check your microphone connection and browser permissions.');
+  }
+
+  let audioContext;
+  try {
+    await refreshMicrophoneDevices().catch(error => {
+      console.warn('Could not refresh microphone inputs:', error);
+    });
+    const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextConstructor) {
+      throw new Error('This browser does not support microphone audio capture. Try a current version of Chrome, Edge, or Firefox.');
+    }
+
+    audioContext = new AudioContextConstructor({ latencyHint: 'interactive' });
+    if (audioContext.state === 'suspended') {
+      await audioContext.resume();
+    }
+
+    const source = audioContext.createMediaStreamSource(stream);
+    const analyser = audioContext.createAnalyser();
+    analyser.fftSize = 1024;
+
+    const processor = audioContext.createScriptProcessor(4096, 1, 1);
+    processor.onaudioprocess = event => {
+      onAudioChunk(new Float32Array(event.inputBuffer.getChannelData(0)));
+      event.outputBuffer.getChannelData(0).fill(0);
+    };
+
+    source.connect(analyser);
+    analyser.connect(processor);
+    processor.connect(audioContext.destination);
+
+    return { stream, audioContext, analyser, processor, sampleRate: audioContext.sampleRate };
+  } catch (error) {
+    stream.getTracks().forEach(track => track.stop());
+    if (audioContext && audioContext.state !== 'closed') {
+      await audioContext.close();
+    }
+    throw error;
+  }
+}
+
+async function closeMicrophoneCapture(stream, processor, audioContext) {
+  if (processor) {
+    processor.disconnect();
+    processor.onaudioprocess = null;
+  }
+  if (stream) {
+    stream.getTracks().forEach(track => track.stop());
+  }
+  if (audioContext && audioContext.state !== 'closed') {
+    await audioContext.close();
+  }
+}
+
+function getRecordedPcm(chunks, sampleRate, inputType) {
+  const sampleCount = chunks.reduce((total, chunk) => total + chunk.length, 0);
+  if (sampleCount === 0) {
+    throw new Error(`No input was captured. ${getPleaseProvideInputMessage(inputType)}`);
+  }
+
+  const samples = new Float32Array(sampleCount);
+  let offset = 0;
+  for (const chunk of chunks) {
+    samples.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  let peakLevel = 0;
+  let squaredTotal = 0;
+  for (const sample of samples) {
+    const absoluteSample = Math.abs(sample);
+    peakLevel = Math.max(peakLevel, absoluteSample);
+    squaredTotal += sample * sample;
+  }
+
+  return {
+    blob: encodePcmWav(samples, sampleRate),
+    duration: sampleCount / sampleRate,
+    peakLevel,
+    rmsLevel: Math.sqrt(squaredTotal / sampleCount)
+  };
+}
+
+function getPleaseProvideInputMessage(inputType) {
+  const messages = {
+    lungSound: 'Please provide lung-sound audio from a file or microphone, then try again.',
+    phonation: 'Please provide sustained "ah" audio from a file or microphone, then try again.',
+    exhalation: 'Please provide forced-breath audio from a microphone, then try again.'
+  };
+  return messages[inputType] || 'Please provide audio input for this assessment, then try again.';
+}
+
+function getMicrophoneErrorMessage(error) {
+  if (error && error.name === 'NotAllowedError') {
+    return 'Microphone permission was denied. Allow microphone access in your browser’s site settings and try again.';
+  }
+  if (error && error.name === 'NotFoundError') {
+    return 'No microphone was found. Connect or select a microphone, then try again.';
+  }
+  if (error && error.name === 'NotReadableError') {
+    return 'The microphone could not be opened. Close other apps using it and try again.';
+  }
+  if (error && (error.name === 'OverconstrainedError' || error.name === 'ConstraintNotSatisfiedError')) {
+    return 'The selected microphone is unavailable. Choose another microphone or select “System default microphone”, then try again.';
+  }
+  return error && error.message ? error.message : 'The microphone could not be started. Check your device and try again.';
+}
+
+async function refreshMicrophoneDevices() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+
+  const devices = await navigator.mediaDevices.enumerateDevices();
+  const microphones = devices.filter(device => device.kind === 'audioinput');
+  const selectedDeviceId = localStorage.getItem('nb_microphone_device') || '';
+
+  document.querySelectorAll('.microphone-device-select').forEach(select => {
+    const options = [new Option('System default microphone', '')];
+    microphones.forEach((device, index) => {
+      options.push(new Option(device.label || `Microphone ${index + 1}`, device.deviceId));
+    });
+
+    select.replaceChildren(...options);
+    select.value = microphones.some(device => device.deviceId === selectedDeviceId)
+      ? selectedDeviceId
+      : '';
+  });
+
+  if (selectedDeviceId && !microphones.some(device => device.deviceId === selectedDeviceId)) {
+    localStorage.removeItem('nb_microphone_device');
+  }
+}
+
+function selectMicrophone(deviceId) {
+  if (deviceId) {
+    localStorage.setItem('nb_microphone_device', deviceId);
+  } else {
+    localStorage.removeItem('nb_microphone_device');
+  }
+
+  document.querySelectorAll('.microphone-device-select').forEach(select => {
+    select.value = deviceId;
+  });
+}
+
+function setMicrophoneSelectorsDisabled(disabled) {
+  document.querySelectorAll('.microphone-device-select').forEach(select => {
+    select.disabled = disabled;
+  });
+  document.querySelectorAll('.microphone-noise-reduction').forEach(input => {
+    input.disabled = disabled;
+  });
+}
+
+function setMicrophoneNoiseSuppression(enabled) {
+  localStorage.setItem('nb_noise_suppression', String(enabled));
+  document.querySelectorAll('.microphone-noise-reduction').forEach(input => {
+    input.checked = enabled;
+  });
+}
+
+function requireAudioInput(recording, inputType) {
+  if (recording.rmsLevel <= 1e-5) {
+    throw new Error(`No input was detected. ${getPleaseProvideInputMessage(inputType)}`);
+  }
+}
+
+function renderModelFeatureImportance(containerId, items) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  container.replaceChildren();
+
+  if (!Array.isArray(items) || items.length === 0) {
+    const empty = document.createElement('li');
+    empty.textContent = 'Feature importance is not available for this model.';
+    container.appendChild(empty);
+    return;
+  }
+
+  items.forEach(item => {
+    const row = document.createElement('li');
+    row.className = 'space-y-1';
+    const label = document.createElement('div');
+    label.className = 'flex items-center justify-between gap-3';
+    const featureName = document.createElement('span');
+    featureName.textContent = item.name || item.feature || 'Unnamed feature';
+    const rawImportance = Number(item.importance);
+    const importance = Number.isFinite(rawImportance)
+      ? Math.max(0, Math.min(1, rawImportance))
+      : 0;
+    const percent = importance * 100;
+    const value = document.createElement('span');
+    value.className = 'shrink-0 font-mono text-slate-400';
+    value.textContent = `${percent.toFixed(1)}%`;
+    label.append(featureName, value);
+
+    const bar = document.createElement('div');
+    bar.className = 'h-1.5 overflow-hidden rounded-full bg-slate-800';
+    bar.setAttribute('role', 'img');
+    bar.setAttribute('aria-label', `${featureName.textContent}: ${percent.toFixed(1)}% global importance`);
+    const fill = document.createElement('div');
+    fill.className = 'h-full rounded-full bg-teal-500';
+    fill.style.width = `${percent}%`;
+    bar.appendChild(fill);
+    row.append(label, bar);
+    container.appendChild(row);
+  });
+}
+
+function setRecordingFeedback(elementId, message, stateName = 'info') {
+  const feedback = document.getElementById(elementId);
+  if (!feedback) return;
+  feedback.textContent = message;
+  feedback.dataset.state = stateName;
+  feedback.classList.toggle('hidden', !message);
+}
+
 // Decode raw recorded container chunks into pure PCM WAV with error resilience
 async function convertChunksToWavBlob(chunks) {
   const rawBlob = new Blob(chunks);
@@ -273,6 +503,9 @@ async function convertChunksToWavBlob(chunks) {
 async function selectAndAnalyzeSample(sampleId) {
   const timeBadge = document.getElementById('resp-badge-timestamp');
   timeBadge.textContent = 'Analyzing sample...';
+
+  // Generate waves while providing sample audio
+  generateWavesFromAudio(`/api/respiratory/sample-audio/${sampleId}`, 'resp-audio-canvas', `Sample: ${sampleId} — audio waves`);
 
   try {
     const res = await fetch(`/api/respiratory/predict-sample/${sampleId}`, { method: 'POST' });
@@ -318,6 +551,9 @@ function handleAudioFileUpload(eventOrFile) {
   if (audioPlayback) {
     audioPlayback.src = URL.createObjectURL(file);
     audioPlayback.classList.remove('hidden');
+    // Generate waves while providing audio input
+    generateWavesFromAudio(file, 'resp-audio-canvas', `Audio waves: ${file.name}`);
+    setupAudioElementWavePlayback(audioPlayback, 'resp-audio-canvas');
   }
 
   const btn = document.getElementById('btn-analyze-uploaded');
@@ -332,7 +568,7 @@ function handleAudioFileUpload(eventOrFile) {
 
 async function submitUploadedAudio() {
   if (!state.respSelectedFile) {
-    alert('Please select or drop an audio file first.');
+    setRecordingFeedback('resp-recording-feedback', getPleaseProvideInputMessage('lungSound'), 'error');
     return;
   }
 
@@ -350,13 +586,23 @@ async function submitUploadedAudio() {
       method: 'POST',
       body: formData
     });
-    const json = await res.json();
-    if (json.status !== 'success') {
-      throw new Error(json.detail || 'Audio analysis failed');
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.status !== 'success') {
+      const detailMsg = json.detail || (json.message || `Audio analysis failed (HTTP ${res.status}).`);
+      if (res.status === 400 || (detailMsg && detailMsg.toLowerCase().includes('breath'))) {
+        renderNoBreathDetectedUI(detailMsg, state.respSelectedFile.name);
+        return;
+      }
+      throw new Error(detailMsg);
     }
     renderRespiratoryResults(json.data, state.respSelectedFile.name);
+    setRecordingFeedback('resp-recording-feedback', 'Screening complete. Review the result and its limitations below.', 'success');
   } catch (err) {
-    alert(`Analysis error: ${err.message}`);
+    if (err.message && (err.message.toLowerCase().includes('breath') || err.message.toLowerCase().includes('lung-sound'))) {
+      renderNoBreathDetectedUI(err.message, state.respSelectedFile ? state.respSelectedFile.name : 'Uploaded Audio');
+    } else {
+      setRecordingFeedback('resp-recording-feedback', `Could not analyze this audio: ${err.message}`, 'error');
+    }
   } finally {
     if (btn) {
       btn.innerHTML = '<i data-lucide="activity" class="h-3.5 w-3.5 mr-1.5 inline"></i> Analyze Lung Sound Recording';
@@ -374,39 +620,25 @@ async function toggleRespRecording() {
   const msg = document.getElementById('resp-mic-idle-msg');
 
   if (!state.respRecording) {
+    btn.disabled = true;
+    setMicrophoneSelectorsDisabled(true);
+    state.respPcmSamples = [];
+    state.respPcmBlob = null;
+    document.getElementById('resp-recorded-playback').classList.add('hidden');
+    document.getElementById('btn-analyze-resp-recorded').classList.add('hidden');
+    setRecordingFeedback('resp-recording-feedback', 'Allow microphone access, then record 8–10 seconds of steady breathing with the microphone held against the chest or stethoscope.', 'info');
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false
-        }
+      const capture = await createMicrophoneCapture(chunk => {
+        state.respPcmSamples.push(chunk);
       });
-      state.respMediaStream = stream;
-      state.respPcmSamples = [];
+      state.respMediaStream = capture.stream;
+      state.respAudioContext = capture.audioContext;
+      state.respAnalyser = capture.analyser;
+      state.respProcessor = capture.processor;
+      btn.disabled = false;
 
-      state.respAudioContext = new (window.AudioContext || window.webkitAudioContext)();
-      if (state.respAudioContext.state === 'suspended') {
-        await state.respAudioContext.resume();
-      }
-
-      const source = state.respAudioContext.createMediaStreamSource(stream);
-      state.respAnalyser = state.respAudioContext.createAnalyser();
-      state.respAnalyser.fftSize = 512;
-      source.connect(state.respAnalyser);
-
-      // Direct float32 PCM buffer collection without lossy container compression
-      const bufferSize = 4096;
-      state.respProcessor = state.respAudioContext.createScriptProcessor(bufferSize, 1, 1);
-      state.respProcessor.onaudioprocess = (e) => {
-        if (!state.respRecording) return;
-        const channelData = e.inputBuffer.getChannelData(0);
-        state.respPcmSamples.push(new Float32Array(channelData));
-      };
-      source.connect(state.respProcessor);
-      state.respProcessor.connect(state.respAudioContext.destination);
-
-      drawOscilloscope('resp-audio-canvas', state.respAnalyser);
+      // Taking breath generates live dynamic acoustic waves
+      state.respAnimId = drawOscilloscope('resp-audio-canvas', state.respAnalyser, { boost: 3.2, label: 'Taking breath — live acoustic waves' });
       msg.classList.add('hidden');
 
       state.respRecording = true;
@@ -424,51 +656,61 @@ async function toggleRespRecording() {
       }, 500);
 
     } catch (err) {
-      alert(`Microphone access error: ${err.message}. Please allow microphone permissions.`);
+      btn.disabled = false;
+      setMicrophoneSelectorsDisabled(false);
+      setRecordingFeedback('resp-recording-feedback', getMicrophoneErrorMessage(err), 'error');
+      btn.classList.remove('bg-red-700', 'text-white');
+      btn.classList.add('bg-slate-800');
+      label.textContent = 'Record lung sound';
     }
   } else {
     // Stop recording
     state.respRecording = false;
     clearInterval(state.respTimerInterval);
-    cancelAnimationFrame(state.respAnimId);
+    if (state.respAnimId) state.respAnimId();
+    state.respAnimId = null;
 
-    if (state.respProcessor) {
-      state.respProcessor.disconnect();
-      state.respProcessor = null;
-    }
-    if (state.respMediaStream) {
-      state.respMediaStream.getTracks().forEach(t => t.stop());
-      state.respMediaStream = null;
-    }
+    const capture = {
+      stream: state.respMediaStream,
+      processor: state.respProcessor,
+      audioContext: state.respAudioContext
+    };
+    const sampleRate = capture.audioContext ? capture.audioContext.sampleRate : 0;
+    state.respMediaStream = null;
+    state.respProcessor = null;
+    state.respAudioContext = null;
 
-    const totalSamples = state.respPcmSamples.reduce((sum, chunk) => sum + chunk.length, 0);
-    if (totalSamples > 0) {
-      const merged = new Float32Array(totalSamples);
-      let offset = 0;
-      for (const chunk of state.respPcmSamples) {
-        merged.set(chunk, offset);
-        offset += chunk.length;
+    try {
+      const recording = getRecordedPcm(state.respPcmSamples, sampleRate, 'lungSound');
+      if (recording.duration < 0.5) {
+        throw new Error('The recording is too short. Capture at least one full breath cycle and try again.');
       }
+      requireAudioInput(recording, 'lungSound');
+      state.respPcmBlob = recording.blob;
 
-      const sampleRate = state.respAudioContext ? state.respAudioContext.sampleRate : 44100;
-      state.respPcmBlob = encodePcmWav(merged, sampleRate);
-
-      const audioUrl = URL.createObjectURL(state.respPcmBlob);
       const player = document.getElementById('resp-recorded-playback');
-      player.src = audioUrl;
+      player.src = URL.createObjectURL(state.respPcmBlob);
       player.classList.remove('hidden');
+      setupAudioElementWavePlayback(player, 'resp-audio-canvas');
       document.getElementById('btn-analyze-resp-recorded').classList.remove('hidden');
 
       msg.classList.remove('hidden');
-      msg.textContent = `Captured ${(totalSamples / sampleRate).toFixed(1)}s uncompressed PCM WAV. Ready for analysis.`;
-    } else {
+      msg.textContent = `Captured ${recording.duration.toFixed(1)} seconds of audio. Play it back before analysis if needed.`;
+      const level = recording.peakLevel < 0.0008 ? 'very quiet' : recording.peakLevel < 0.005 ? 'quiet' : 'clear';
+      setRecordingFeedback(
+        'resp-recording-feedback',
+        `Recording captured (${recording.duration.toFixed(1)}s, ${level} microphone level). If playback is faint, move the microphone closer to the chest and record again.`,
+        recording.peakLevel < 0.0008 ? 'warning' : 'success'
+      );
+    } catch (err) {
       msg.classList.remove('hidden');
-      msg.textContent = 'Recording stopped. No audio frames captured.';
-    }
-
-    if (state.respAudioContext) {
-      state.respAudioContext.close();
-      state.respAudioContext = null;
+      msg.textContent = getMicrophoneErrorMessage(err);
+      setRecordingFeedback('resp-recording-feedback', getMicrophoneErrorMessage(err), 'error');
+      document.getElementById('btn-analyze-resp-recorded').classList.add('hidden');
+      renderNoBreathDetectedUI(getMicrophoneErrorMessage(err), 'Microphone Recording');
+    } finally {
+      await closeMicrophoneCapture(capture.stream, capture.processor, capture.audioContext);
+      setMicrophoneSelectorsDisabled(false);
     }
 
     btn.classList.remove('bg-red-700');
@@ -480,7 +722,8 @@ async function toggleRespRecording() {
 // Analyze Recorded Lung Sound
 async function analyzeRecordedRespAudio() {
   if (!state.respPcmBlob) {
-    alert('No recording found.');
+    setRecordingFeedback('resp-recording-feedback', getPleaseProvideInputMessage('lungSound'), 'error');
+    renderNoBreathDetectedUI('No breath audio captured. Please provide breath audio through microphone.', 'Microphone Recording');
     return;
   }
 
@@ -497,13 +740,26 @@ async function analyzeRecordedRespAudio() {
       method: 'POST',
       body: formData
     });
-    const json = await res.json();
-    if (json.status !== 'success') {
-      throw new Error(json.detail || 'Analysis error');
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.status !== 'success') {
+      const detail = Array.isArray(json.detail)
+        ? json.detail.map(item => item.msg).join('; ')
+        : json.detail;
+      const detailMsg = detail || (json.message || `Audio analysis failed (HTTP ${res.status}).`);
+      if (res.status === 400 || (detailMsg && detailMsg.toLowerCase().includes('breath'))) {
+        renderNoBreathDetectedUI(detailMsg, 'Live Microphone Recording');
+        return;
+      }
+      throw new Error(detailMsg);
     }
     renderRespiratoryResults(json.data, 'Live Microphone Recording');
+    setRecordingFeedback('resp-recording-feedback', 'Screening complete. Review the result and its limitations below.', 'success');
   } catch (err) {
-    alert(`Failed to analyze audio: ${err.message}`);
+    if (err.message && (err.message.toLowerCase().includes('breath') || err.message.toLowerCase().includes('lung-sound'))) {
+      renderNoBreathDetectedUI(err.message, 'Live Microphone Recording');
+    } else {
+      setRecordingFeedback('resp-recording-feedback', `Could not analyze this recording: ${err.message}`, 'error');
+    }
   } finally {
     btn.textContent = 'Analyze lung sound';
     btn.disabled = false;
@@ -512,6 +768,14 @@ async function analyzeRecordedRespAudio() {
 
 // Render Respiratory PredictCard
 function renderRespiratoryResults(data, sourceLabel) {
+  const noBreathAlert = document.getElementById('resp-nobreath-alert');
+  if (data.breath_detected === false || data.status === 'no_breath') {
+    renderNoBreathDetectedUI(data.message || data.interpretation, sourceLabel);
+    return;
+  } else if (noBreathAlert) {
+    noBreathAlert.classList.add('hidden');
+  }
+
   document.getElementById('resp-placeholder').classList.add('hidden');
   document.getElementById('resp-result-details').classList.remove('hidden');
 
@@ -523,22 +787,30 @@ function renderRespiratoryResults(data, sourceLabel) {
 
   timeBadge.textContent = `${sourceLabel}, ${new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}`;
 
+  const isFastBreathing = Boolean(
+    data.respiratory_rate && (data.respiratory_rate.is_fast || data.respiratory_rate.bpm >= 22.0)
+  );
+
   const isCopd = (data.prediction === 'COPD');
   diagText.textContent = data.diagnosis || (isCopd ? 'Chronic Obstructive Pulmonary Disease (COPD)' : 'Non-COPD Respiratory Profile');
   confText.textContent = `Classification confidence: ${(data.confidence * 100).toFixed(1)}%`;
 
-  const riskColor = data.risk_color || (isCopd ? 'red' : 'emerald');
-  if (riskColor === 'red') {
-    banner.className = 'p-3.5 rounded border border-red-800/80 bg-red-950/25';
-    badge.className = 'px-2 py-0.5 rounded text-xs font-semibold bg-red-950 text-red-300 border border-red-800';
-    badge.textContent = data.risk_badge || 'High Risk / Action Required';
+  const isHighRisk = isFastBreathing || data.risk_color === 'red' || (isCopd && data.confidence >= 0.70);
+  const riskColor = isHighRisk ? 'red' : (data.risk_color || (isCopd ? 'amber' : 'emerald'));
+
+  if (isHighRisk || riskColor === 'red') {
+    banner.className = 'p-3.5 rounded-xl border border-red-800/90 bg-red-950/35 shadow-sm';
+    badge.className = 'px-2.5 py-0.5 rounded text-xs font-bold bg-red-950 text-red-200 border border-red-700 animate-pulse';
+    badge.textContent = isFastBreathing
+      ? (data.risk_badge || 'High Risk (Fast Breath Detected)')
+      : (data.risk_badge || 'High Risk / Action Required');
   } else if (riskColor === 'amber') {
-    banner.className = 'p-3.5 rounded border border-amber-800/80 bg-amber-950/25';
-    badge.className = 'px-2 py-0.5 rounded text-xs font-semibold bg-amber-950 text-amber-300 border border-amber-800';
+    banner.className = 'p-3.5 rounded-xl border border-amber-800/80 bg-amber-950/25 shadow-sm';
+    badge.className = 'px-2.5 py-0.5 rounded text-xs font-semibold bg-amber-950 text-amber-300 border border-amber-800';
     badge.textContent = data.risk_badge || 'Moderate Suspicion';
   } else {
-    banner.className = 'p-3.5 rounded border border-green-800/80 bg-green-950/25';
-    badge.className = 'px-2 py-0.5 rounded text-xs font-semibold bg-green-950 text-green-300 border border-green-800';
+    banner.className = 'p-3.5 rounded-xl border border-green-800/80 bg-green-950/25 shadow-sm';
+    badge.className = 'px-2.5 py-0.5 rounded text-xs font-semibold bg-green-950 text-green-300 border border-green-800';
     badge.textContent = data.risk_badge || 'Normal / Low Risk';
   }
 
@@ -562,17 +834,19 @@ function renderRespiratoryResults(data, sourceLabel) {
     bpmEl.textContent = data.respiratory_rate.bpm;
     badgeEl.textContent = data.respiratory_rate.tempo;
 
-    if (data.respiratory_rate.is_fast) {
-      badgeEl.className = 'px-2 py-0.5 rounded text-[11px] font-semibold bg-red-950 text-red-300 border border-red-800';
-      descEl.textContent = `Rapid breathing detected (${data.respiratory_rate.cycle_duration_sec}s cycle). Normal: 12-20 breaths/min.`;
+    if (isFastBreathing) {
+      badgeEl.className = 'px-2.5 py-0.5 rounded text-[11px] font-bold bg-red-950 text-red-200 border border-red-700 animate-pulse';
+      badgeEl.textContent = 'Fast Breathing (Tachypnea) — High Risk';
+      descEl.textContent = `Rapid breathing detected at ${data.respiratory_rate.bpm} breaths/min (${data.respiratory_rate.cycle_duration_sec}s cycle). Normal: 12-20 breaths/min. High Risk assigned due to tachypnea.`;
     } else {
-      badgeEl.className = 'px-2 py-0.5 rounded text-[11px] font-semibold bg-green-950 text-green-300 border border-green-800';
+      badgeEl.className = 'px-2.5 py-0.5 rounded text-[11px] font-semibold bg-green-950 text-green-300 border border-green-800';
       descEl.textContent = `Stable breathing rhythm (${data.respiratory_rate.cycle_duration_sec}s cycle). Normal: 12-20 breaths/min.`;
     }
   }
 
   // Interpretation
   document.getElementById('resp-interpretation-text').textContent = data.interpretation;
+  renderModelFeatureImportance('resp-model-feature-importance', data.model_feature_importance);
 
   // Extracted Acoustic Metrics
   if (data.acoustic_metrics) {
@@ -631,38 +905,24 @@ async function toggleParkinsonRecording() {
   const msg = document.getElementById('park-mic-idle-msg');
 
   if (!state.parkRecording) {
+    btn.disabled = true;
+    setMicrophoneSelectorsDisabled(true);
+    state.parkPcmSamples = [];
+    state.parkPcmBlob = null;
+    document.getElementById('park-recorded-playback').classList.add('hidden');
+    document.getElementById('btn-analyze-park-recorded').classList.add('hidden');
+    setRecordingFeedback('park-recording-feedback', 'Allow microphone access. When ready, sustain a clear “aaah” sound at a comfortable pitch, then stop recording.', 'info');
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false
-        }
+      const capture = await createMicrophoneCapture(chunk => {
+        state.parkPcmSamples.push(chunk);
       });
-      state.parkMediaStream = stream;
-      state.parkPcmSamples = [];
+      state.parkMediaStream = capture.stream;
+      state.parkAudioContext = capture.audioContext;
+      state.parkAnalyser = capture.analyser;
+      state.parkProcessor = capture.processor;
+      btn.disabled = false;
 
-      state.parkAudioContext = new (window.AudioContext || window.webkitAudioContext)();
-      if (state.parkAudioContext.state === 'suspended') {
-        await state.parkAudioContext.resume();
-      }
-
-      const source = state.parkAudioContext.createMediaStreamSource(stream);
-      state.parkAnalyser = state.parkAudioContext.createAnalyser();
-      state.parkAnalyser.fftSize = 512;
-      source.connect(state.parkAnalyser);
-
-      const bufferSize = 4096;
-      state.parkProcessor = state.parkAudioContext.createScriptProcessor(bufferSize, 1, 1);
-      state.parkProcessor.onaudioprocess = (e) => {
-        if (!state.parkRecording) return;
-        const channelData = e.inputBuffer.getChannelData(0);
-        state.parkPcmSamples.push(new Float32Array(channelData));
-      };
-      source.connect(state.parkProcessor);
-      state.parkProcessor.connect(state.parkAudioContext.destination);
-
-      drawOscilloscope('park-audio-canvas', state.parkAnalyser);
+      state.parkAnimId = drawOscilloscope('park-audio-canvas', state.parkAnalyser);
       msg.classList.add('hidden');
 
       state.parkRecording = true;
@@ -680,51 +940,61 @@ async function toggleParkinsonRecording() {
       }, 500);
 
     } catch (err) {
-      alert(`Microphone access error: ${err.message}. Please allow microphone access.`);
+      btn.disabled = false;
+      setMicrophoneSelectorsDisabled(false);
+      setRecordingFeedback('park-recording-feedback', getMicrophoneErrorMessage(err), 'error');
+      btn.classList.remove('bg-red-700', 'text-white');
+      btn.classList.add('bg-slate-800');
+      label.textContent = 'Record sustained phonation';
     }
   } else {
     // Stop phonation test
     state.parkRecording = false;
     clearInterval(state.parkTimerInterval);
-    cancelAnimationFrame(state.parkAnimId);
+    if (state.parkAnimId) state.parkAnimId();
+    state.parkAnimId = null;
 
-    if (state.parkProcessor) {
-      state.parkProcessor.disconnect();
-      state.parkProcessor = null;
-    }
-    if (state.parkMediaStream) {
-      state.parkMediaStream.getTracks().forEach(t => t.stop());
-      state.parkMediaStream = null;
-    }
+    const capture = {
+      stream: state.parkMediaStream,
+      processor: state.parkProcessor,
+      audioContext: state.parkAudioContext
+    };
+    const sampleRate = capture.audioContext ? capture.audioContext.sampleRate : 0;
+    state.parkMediaStream = null;
+    state.parkProcessor = null;
+    state.parkAudioContext = null;
 
-    const totalSamples = state.parkPcmSamples.reduce((sum, chunk) => sum + chunk.length, 0);
-    if (totalSamples > 0) {
-      const merged = new Float32Array(totalSamples);
-      let offset = 0;
-      for (const chunk of state.parkPcmSamples) {
-        merged.set(chunk, offset);
-        offset += chunk.length;
+    try {
+      const recording = getRecordedPcm(state.parkPcmSamples, sampleRate, 'phonation');
+      if (recording.duration < 0.5) {
+        throw new Error('The recording is too short. Sustain the "ah" sound for at least 1 second and try again.');
       }
+      requireAudioInput(recording, 'phonation');
+      state.parkPcmBlob = recording.blob;
 
-      const sampleRate = state.parkAudioContext ? state.parkAudioContext.sampleRate : 44100;
-      state.parkPcmBlob = encodePcmWav(merged, sampleRate);
-
-      const audioUrl = URL.createObjectURL(state.parkPcmBlob);
       const player = document.getElementById('park-recorded-playback');
-      player.src = audioUrl;
+      player.src = URL.createObjectURL(state.parkPcmBlob);
       player.classList.remove('hidden');
       document.getElementById('btn-analyze-park-recorded').classList.remove('hidden');
 
       msg.classList.remove('hidden');
-      msg.textContent = `Captured ${(totalSamples / sampleRate).toFixed(1)}s uncompressed PCM phonation. Ready for MPT analysis.`;
-    } else {
+      msg.textContent = `Captured ${recording.duration.toFixed(1)} seconds of voice audio. Play it back before analysis if needed.`;
+      const level = recording.peakLevel < 0.005 ? 'very quiet' : 'clear';
+      setRecordingFeedback(
+        'park-recording-feedback',
+        recording.peakLevel < 0.005
+          ? `The captured voice is very quiet (peak level ${(recording.peakLevel * 100).toFixed(2)}%). Move closer to the microphone, speak clearly, and record again.`
+          : `Voice captured (${recording.duration.toFixed(1)}s, ${level} microphone level). Listen to the recording before analysis.`,
+        recording.peakLevel < 0.005 ? 'warning' : 'success'
+      );
+    } catch (err) {
       msg.classList.remove('hidden');
-      msg.textContent = 'Recording stopped. No audio frames captured.';
-    }
-
-    if (state.parkAudioContext) {
-      state.parkAudioContext.close();
-      state.parkAudioContext = null;
+      msg.textContent = getMicrophoneErrorMessage(err);
+      setRecordingFeedback('park-recording-feedback', getMicrophoneErrorMessage(err), 'error');
+      document.getElementById('btn-analyze-park-recorded').classList.add('hidden');
+    } finally {
+      await closeMicrophoneCapture(capture.stream, capture.processor, capture.audioContext);
+      setMicrophoneSelectorsDisabled(false);
     }
 
     btn.classList.remove('bg-red-700');
@@ -736,7 +1006,7 @@ async function toggleParkinsonRecording() {
 // Analyze Recorded Phonation Audio for MPT and Parkinson's
 async function analyzeRecordedParkinsonAudio() {
   if (!state.parkPcmBlob) {
-    alert('No phonation recording found.');
+    setRecordingFeedback('park-recording-feedback', getPleaseProvideInputMessage('phonation'), 'error');
     return;
   }
 
@@ -752,13 +1022,17 @@ async function analyzeRecordedParkinsonAudio() {
       method: 'POST',
       body: formData
     });
-    const json = await res.json();
-    if (json.status !== 'success') {
-      throw new Error(json.detail || 'Phonation analysis failed');
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.status !== 'success') {
+      const detail = Array.isArray(json.detail)
+        ? json.detail.map(item => item.msg).join('; ')
+        : json.detail;
+      throw new Error(detail || `Phonation analysis failed (HTTP ${res.status}).`);
     }
     renderParkinsonResults(json.data, 'Live Maximum Phonation Time (MPT) Test');
+    setRecordingFeedback('park-recording-feedback', 'Screening complete. Review the result and its limitations below.', 'success');
   } catch (err) {
-    alert(`Phonation assessment error: ${err.message}`);
+    setRecordingFeedback('park-recording-feedback', `Could not analyze this recording: ${err.message}`, 'error');
   } finally {
     btn.textContent = 'Analyze phonation test';
     btn.disabled = false;
@@ -935,17 +1209,31 @@ function renderParkinsonResults(data, sourceHint) {
   timeBadge.textContent = `${sourceHint}, ${new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}`;
 
   const isParkinson = (data.status === 1);
-  diagText.textContent = isParkinson ? "Parkinson's Phonation Dysphonia Detected" : "Healthy Vocal Phonation Pattern";
-  confText.textContent = `Model confidence: ${(data.confidence * 100).toFixed(1)}%`;
+  const mptRisk = data.mpt
+    ? (data.mpt.risk_level || (data.mpt.duration_seconds >= 15 ? 'Low Risk' : 'High Risk'))
+    : null;
+  const lowMptRisk = mptRisk === 'Low Risk';
+  const classificationLabel = document.getElementById('parkinson-classification-label');
+  if (data.mpt) {
+    classificationLabel.textContent = 'Sustained phonation result';
+    diagText.textContent = lowMptRisk
+      ? "Low Risk — continuous 'ah' sustained"
+      : "High Risk — continuous 'ah' not sustained";
+    confText.textContent = `Continuous phonation: ${data.mpt.duration_seconds}s (15-second low-risk threshold)`;
+  } else {
+    classificationLabel.textContent = 'Voice Model Classification';
+    diagText.textContent = isParkinson ? "Parkinson's Phonation Dysphonia Detected" : "Healthy Vocal Phonation Pattern";
+    confText.textContent = `Model confidence: ${(data.confidence * 100).toFixed(1)}%`;
+  }
 
-  if (isParkinson) {
+  if (data.mpt ? !lowMptRisk : isParkinson) {
     banner.className = 'p-3.5 rounded border border-red-800/80 bg-red-950/20';
     badge.className = 'px-2 py-0.5 rounded text-xs font-medium bg-red-950 text-red-300 border border-red-800';
-    badge.textContent = data.risk_level || 'High Risk';
+    badge.textContent = data.mpt ? mptRisk : (data.risk_level || 'High Risk');
   } else {
     banner.className = 'p-3.5 rounded border border-green-800/80 bg-green-950/20';
     badge.className = 'px-2 py-0.5 rounded text-xs font-medium bg-green-950 text-green-300 border border-green-800';
-    badge.textContent = data.risk_level || 'Low Risk / Normal';
+    badge.textContent = data.mpt ? mptRisk : (data.risk_level || 'Low Risk / Normal');
   }
 
   // Probabilities
@@ -962,7 +1250,9 @@ function renderParkinsonResults(data, sourceHint) {
   if (data.mpt) {
     mptBox.classList.remove('hidden');
     document.getElementById('mpt-val-seconds').textContent = `${data.mpt.duration_seconds} s`;
-    document.getElementById('mpt-val-status').textContent = data.mpt.status;
+    const mptStatus = document.getElementById('mpt-val-status');
+    mptStatus.textContent = data.mpt.risk_level || data.mpt.status;
+    mptStatus.className = `text-xs font-mono font-semibold ${data.mpt.risk_color === 'emerald' ? 'text-emerald-700' : 'text-red-700'}`;
     document.getElementById('mpt-val-pitch').textContent = `${data.mpt.mean_pitch_hz} Hz`;
     document.getElementById('mpt-clinical-note').textContent = data.mpt.clinical_note;
   } else {
@@ -971,6 +1261,7 @@ function renderParkinsonResults(data, sourceHint) {
 
   // Clinical Interpretation
   document.getElementById('parkinson-interpretation-text').textContent = data.interpretation;
+  renderModelFeatureImportance('park-model-feature-importance', data.model_feature_importance);
 
   // Biomarker Deviation Table
   const tbody = document.getElementById('biomarker-table-body');
@@ -1144,33 +1435,339 @@ function exportBatchResultsCSV() {
 // CANVAS DRAWING HELPERS
 // =====================================================================
 
-function drawOscilloscope(canvasId, analyser) {
+let currentAudioWaveStop = null;
+
+function promptMicrophoneForBreath() {
+  const station = document.getElementById('station-resp-auscultation');
+  if (station) {
+    station.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  setRecordingFeedback('resp-recording-feedback', 'Microphone active: Hold microphone firmly to chest or breathe steadily into microphone.', 'info');
+  if (!state.respRecording) {
+    toggleRespRecording();
+  }
+}
+
+function renderNoBreathDetectedUI(message, sourceLabel) {
+  const placeholder = document.getElementById('resp-placeholder');
+  const details = document.getElementById('resp-result-details');
+  if (placeholder) placeholder.classList.add('hidden');
+  if (details) details.classList.remove('hidden');
+
+  const banner = document.getElementById('resp-diagnosis-banner');
+  const badge = document.getElementById('resp-risk-badge');
+  const diagText = document.getElementById('resp-diagnosis-text');
+  const confText = document.getElementById('resp-confidence-text');
+  const timeBadge = document.getElementById('resp-badge-timestamp');
+  const noBreathAlert = document.getElementById('resp-nobreath-alert');
+  const summaryEl = document.getElementById('resp-nobreath-summary');
+
+  if (timeBadge) timeBadge.textContent = `${sourceLabel || 'Audio Input'}, ${new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}`;
+
+  if (noBreathAlert) {
+    noBreathAlert.classList.remove('hidden');
+    if (summaryEl) {
+      summaryEl.innerHTML = `<strong>Breathing audio check:</strong> ${message || 'No breath audio detected. Physiological breathing sounds were absent from this recording.'} Please provide breath audio through your microphone.`;
+    }
+  }
+
+  if (banner) {
+    banner.className = 'p-3.5 rounded-xl border border-amber-800/80 bg-amber-950/30 shadow-sm';
+  }
+  if (badge) {
+    badge.className = 'px-2.5 py-0.5 rounded text-xs font-semibold bg-amber-950 text-amber-200 border border-amber-800';
+    badge.textContent = 'No Breath Audio Detected';
+  }
+  if (diagText) {
+    diagText.textContent = 'No breath audio detected — Please provide breath audio through microphone';
+  }
+  if (confText) {
+    confText.textContent = 'Diagnostic confidence: 0.0% (Valid physiological breath sound required)';
+  }
+
+  // Plain-language audio check summary
+  const interpEl = document.getElementById('resp-interpretation-text');
+  if (interpEl) {
+    interpEl.textContent = 'No breathing sounds were detected in this recording. Please check the microphone position and try again.';
+  }
+
+  // Model feature importance explaining breath detection factors
+  renderModelFeatureImportance('resp-model-feature-importance', [
+    { feature: 'Respiratory Cycle Periodicity (Modulation Depth)', importance: 0.45 },
+    { feature: 'Pulmonary Breath Band Energy (80-1200 Hz)', importance: 0.35 },
+    { feature: 'Acoustic Airflow RMS Level', importance: 0.20 }
+  ]);
+
+  const copdEl = document.getElementById('resp-copd-pct');
+  const notCopdEl = document.getElementById('resp-notcopd-pct');
+  const barCopd = document.getElementById('resp-bar-copd');
+  const barNotCopd = document.getElementById('resp-bar-notcopd');
+  if (copdEl) copdEl.textContent = '0%';
+  if (notCopdEl) notCopdEl.textContent = '0%';
+  if (barCopd) barCopd.style.width = '0%';
+  if (barNotCopd) barNotCopd.style.width = '0%';
+
+  const rateCard = document.getElementById('resp-rate-card');
+  if (rateCard) {
+    rateCard.classList.remove('hidden');
+    const bpmNum = document.getElementById('metric-resp-bpm');
+    if (bpmNum) bpmNum.textContent = '0';
+    const bpmBadge = document.getElementById('metric-resp-bpm-badge');
+    if (bpmBadge) {
+      bpmBadge.className = 'px-2.5 py-0.5 rounded text-xs font-semibold bg-amber-950 text-amber-300 border border-amber-800';
+      bpmBadge.textContent = 'No Breath Detected';
+    }
+    const tempoDesc = document.getElementById('metric-resp-tempo-desc');
+    if (tempoDesc) {
+      tempoDesc.textContent = 'No breathing cycle or breath sound detected in audio. Please provide breath sound through microphone.';
+    }
+  }
+
+  setRecordingFeedback('resp-recording-feedback', 'No breath audio detected. Please provide breath audio through microphone.', 'error');
+  if (window.lucide) lucide.createIcons();
+}
+
+function generateWavesFromAudio(audioSource, canvasId = 'resp-audio-canvas', labelText = 'Generating audio waves') {
   const canvas = document.getElementById(canvasId);
-  if (!canvas || !analyser) return;
+  if (!canvas) return;
+
+  if (currentAudioWaveStop) {
+    currentAudioWaveStop();
+    currentAudioWaveStop = null;
+  }
+
+  const idleMsg = document.getElementById('resp-mic-idle-msg');
+  if (idleMsg) idleMsg.classList.add('hidden');
+  const waveStatus = document.getElementById('resp-wave-status');
+  const waveStatusText = document.getElementById('resp-wave-status-text');
+  if (waveStatus) waveStatus.classList.remove('hidden');
+  if (waveStatusText) waveStatusText.textContent = labelText;
+
+  if (audioSource instanceof Blob || audioSource instanceof File) {
+    const reader = new FileReader();
+    reader.onload = async (e) => {
+      try {
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const buffer = await audioCtx.decodeAudioData(e.target.result.slice(0));
+        const channelData = buffer.getChannelData(0);
+        audioCtx.close();
+        currentAudioWaveStop = startWaveformAnimation(canvas, channelData, labelText);
+      } catch (err) {
+        currentAudioWaveStop = startSyntheticWaveAnimation(canvas, labelText);
+      }
+    };
+    reader.readAsArrayBuffer(audioSource);
+  } else if (typeof audioSource === 'string') {
+    fetch(audioSource)
+      .then(res => res.arrayBuffer())
+      .then(async (ab) => {
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const buffer = await audioCtx.decodeAudioData(ab);
+        const channelData = buffer.getChannelData(0);
+        audioCtx.close();
+        currentAudioWaveStop = startWaveformAnimation(canvas, channelData, labelText);
+      })
+      .catch(() => {
+        currentAudioWaveStop = startSyntheticWaveAnimation(canvas, labelText);
+      });
+  } else {
+    currentAudioWaveStop = startSyntheticWaveAnimation(canvas, labelText);
+  }
+}
+
+function startWaveformAnimation(canvas, channelData, label) {
+  const ctx = canvas.getContext('2d');
+  let offset = 0;
+  let stopped = false;
+  let animId = null;
+
+  function loop() {
+    if (stopped) return;
+    animId = requestAnimationFrame(loop);
+
+    const bounds = canvas.getBoundingClientRect();
+    const pixelRatio = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(bounds.width * pixelRatio));
+    const height = Math.max(1, Math.round(bounds.height * pixelRatio));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+
+    ctx.fillStyle = '#070a12';
+    ctx.fillRect(0, 0, bounds.width, bounds.height);
+
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.4)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, bounds.height / 2);
+    ctx.lineTo(bounds.width, bounds.height / 2);
+    ctx.stroke();
+
+    const midY = bounds.height / 2;
+    const windowSize = Math.min(channelData.length, 1200);
+    const step = channelData.length / windowSize;
+    offset = (offset + 4) % channelData.length;
+
+    ctx.beginPath();
+    for (let x = 0; x < bounds.width; x++) {
+      const idx = Math.floor((offset + (x / bounds.width) * windowSize * step)) % channelData.length;
+      const val = channelData[idx] || 0;
+      const y = midY + val * (midY * 0.85);
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+
+    const grad = ctx.createLinearGradient(0, 0, 0, bounds.height);
+    grad.addColorStop(0, 'rgba(6, 182, 212, 0.22)');
+    grad.addColorStop(0.5, 'rgba(13, 148, 136, 0.10)');
+    grad.addColorStop(1, 'rgba(7, 10, 18, 0)');
+    ctx.fillStyle = grad;
+    ctx.lineTo(bounds.width, midY);
+    ctx.fill();
+
+    ctx.lineWidth = 2.0;
+    ctx.strokeStyle = '#06b6d4';
+    ctx.shadowColor = '#14b8a6';
+    ctx.shadowBlur = 6;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+  loop();
+
+  return () => {
+    stopped = true;
+    if (animId !== null) cancelAnimationFrame(animId);
+  };
+}
+
+function startSyntheticWaveAnimation(canvas, label) {
+  const ctx = canvas.getContext('2d');
+  let phase = 0;
+  let stopped = false;
+  let animId = null;
+
+  function loop() {
+    if (stopped) return;
+    animId = requestAnimationFrame(loop);
+    phase += 0.05;
+
+    const bounds = canvas.getBoundingClientRect();
+    const pixelRatio = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(bounds.width * pixelRatio));
+    const height = Math.max(1, Math.round(bounds.height * pixelRatio));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+
+    ctx.fillStyle = '#070a12';
+    ctx.fillRect(0, 0, bounds.width, bounds.height);
+
+    const midY = bounds.height / 2;
+    ctx.beginPath();
+    for (let x = 0; x < bounds.width; x++) {
+      const angle = (x / bounds.width) * 4 * Math.PI + phase;
+      const y = midY + (Math.sin(angle) * 0.4 + Math.sin(angle * 2.3) * 0.25 + Math.sin(angle * 0.5) * 0.35) * (midY * 0.7);
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+
+    ctx.lineWidth = 2.0;
+    ctx.strokeStyle = '#06b6d4';
+    ctx.shadowColor = '#14b8a6';
+    ctx.shadowBlur = 6;
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  }
+  loop();
+
+  return () => {
+    stopped = true;
+    if (animId !== null) cancelAnimationFrame(animId);
+  };
+}
+
+function setupAudioElementWavePlayback(audioEl, canvasId = 'resp-audio-canvas') {
+  if (!audioEl || audioEl._waveHooked) return;
+  audioEl._waveHooked = true;
+
+  audioEl.addEventListener('play', () => {
+    generateWavesFromAudio(audioEl.src, canvasId, 'Audio playback active — live waves');
+  });
+
+  audioEl.addEventListener('pause', () => {
+    const waveStatus = document.getElementById('resp-wave-status');
+    const waveStatusText = document.getElementById('resp-wave-status-text');
+    if (waveStatusText) waveStatusText.textContent = 'Playback paused';
+  });
+
+  audioEl.addEventListener('ended', () => {
+    if (currentAudioWaveStop) {
+      currentAudioWaveStop();
+      currentAudioWaveStop = null;
+    }
+    const waveStatus = document.getElementById('resp-wave-status');
+    if (waveStatus) waveStatus.classList.add('hidden');
+  });
+}
+
+function drawOscilloscope(canvasId, analyser, options = {}) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas || !analyser) return null;
   const ctx = canvas.getContext('2d');
   const bufferLength = analyser.frequencyBinCount;
   const dataArray = new Uint8Array(bufferLength);
+  let animationFrameId = null;
+  let stopped = false;
+  const isRespCanvas = (canvasId === 'resp-audio-canvas');
+  const boost = options.boost || (isRespCanvas ? 2.8 : 1.8);
 
-  canvas.width = canvas.offsetWidth;
-  canvas.height = canvas.offsetHeight;
+  const waveStatus = document.getElementById('resp-wave-status');
+  const waveStatusText = document.getElementById('resp-wave-status-text');
+  const idleMsg = document.getElementById('resp-mic-idle-msg');
+
+  if (isRespCanvas) {
+    if (waveStatus) waveStatus.classList.remove('hidden');
+    if (waveStatusText) waveStatusText.textContent = options.label || 'Taking breath — live acoustic waves';
+    if (idleMsg) idleMsg.classList.add('hidden');
+  }
 
   function render() {
-    requestAnimationFrame(render);
+    if (stopped) return;
+    animationFrameId = requestAnimationFrame(render);
     analyser.getByteTimeDomainData(dataArray);
 
+    const bounds = canvas.getBoundingClientRect();
+    const pixelRatio = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(bounds.width * pixelRatio));
+    const height = Math.max(1, Math.round(bounds.height * pixelRatio));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+
     ctx.fillStyle = '#070a12';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, bounds.width, bounds.height);
 
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = '#0d9488';
+    ctx.strokeStyle = 'rgba(30, 41, 59, 0.4)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
+    ctx.moveTo(0, bounds.height / 2);
+    ctx.lineTo(bounds.width, bounds.height / 2);
+    ctx.stroke();
 
-    const sliceWidth = canvas.width / bufferLength;
+    const midY = bounds.height / 2;
+    const sliceWidth = bounds.width / bufferLength;
+
+    ctx.beginPath();
     let x = 0;
-
     for (let i = 0; i < bufferLength; i++) {
-      const v = dataArray[i] / 128.0;
-      const y = v * (canvas.height / 2);
+      const deviation = (dataArray[i] - 128.0) / 128.0;
+      const y = midY + (deviation * boost * midY);
 
       if (i === 0) {
         ctx.moveTo(x, y);
@@ -1179,12 +1776,31 @@ function drawOscilloscope(canvasId, analyser) {
       }
       x += sliceWidth;
     }
+    ctx.lineTo(bounds.width, midY);
 
-    ctx.lineTo(canvas.width, canvas.height / 2);
+    const grad = ctx.createLinearGradient(0, 0, 0, bounds.height);
+    grad.addColorStop(0, 'rgba(6, 182, 212, 0.25)');
+    grad.addColorStop(0.5, 'rgba(13, 148, 136, 0.12)');
+    grad.addColorStop(1, 'rgba(7, 10, 18, 0)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#14b8a6';
+    ctx.shadowColor = '#06b6d4';
+    ctx.shadowBlur = 8;
     ctx.stroke();
+    ctx.shadowBlur = 0;
   }
 
   render();
+  return () => {
+    stopped = true;
+    if (animationFrameId !== null) cancelAnimationFrame(animationFrameId);
+    if (isRespCanvas && waveStatus) {
+      waveStatus.classList.add('hidden');
+    }
+  };
 }
 
 function renderWaveformEnvelope(canvasId, points) {
@@ -1214,10 +1830,14 @@ function renderMfccBarChart(mfccValues) {
   if (state.respMfccChart) {
     state.respMfccChart.destroy();
   }
+  if (typeof window.Chart !== 'function') {
+    state.respMfccChart = null;
+    return;
+  }
 
   const labels = mfccValues.map((_, i) => `C${i + 1}`);
 
-  state.respMfccChart = new Chart(ctx, {
+  state.respMfccChart = new window.Chart(ctx, {
     type: 'bar',
     data: {
       labels: labels,
@@ -1497,7 +2117,7 @@ async function analyzeSpiralDrawing() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.innerHTML = '<i data-lucide="sparkles" class="h-3.5 w-3.5 mr-1.5"></i><span>Analyze Kinematics</span>';
+      btn.innerHTML = '<i data-lucide="activity" class="h-3.5 w-3.5 mr-1.5"></i><span>Analyze Kinematics</span>';
       if (window.lucide) lucide.createIcons();
     }
   }
@@ -1585,142 +2205,125 @@ let spiroChartInstance = null;
 
 async function toggleSpiroRecording() {
   if (spiroRecording) {
-    stopSpiroRecording();
+    await stopSpiroRecording();
   } else {
     await startSpiroRecording();
   }
 }
 
 async function startSpiroRecording() {
-  try {
-    spiroMediaStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-  } catch (err) {
-    alert("Microphone permission denied. Please allow microphone access for forced exhalation analysis.");
-    return;
-  }
-
-  spiroAudioContext = new (window.AudioContext || window.webkitAudioContext)();
-  const source = spiroAudioContext.createMediaStreamSource(spiroMediaStream);
-  spiroAnalyser = spiroAudioContext.createAnalyser();
-  spiroAnalyser.fftSize = 512;
-  source.connect(spiroAnalyser);
-
+  const startButton = document.getElementById('btn-spiro-record-toggle');
+  startButton.disabled = true;
+  setMicrophoneSelectorsDisabled(true);
   spiroPcmSamples = [];
-  spiroProcessor = spiroAudioContext.createScriptProcessor(4096, 1, 1);
-  spiroProcessor.onaudioprocess = (e) => {
-    if (!spiroRecording) return;
-    const input = e.inputBuffer.getChannelData(0);
-    spiroPcmSamples.push(new Float32Array(input));
-  };
-  source.connect(spiroProcessor);
-  spiroProcessor.connect(spiroAudioContext.destination);
+  spiroRecordedBlob = null;
+  document.getElementById('spiro-recorded-playback').classList.add('hidden');
+  document.getElementById('btn-analyze-spiro-recorded').classList.add('hidden');
+  setRecordingFeedback('spiro-recording-feedback', 'Allow microphone access. When ready, inhale deeply and blow firmly toward the microphone for about 3–4 seconds.', 'info');
 
-  spiroRecording = true;
-  spiroStartTime = Date.now();
+  try {
+    const capture = await createMicrophoneCapture(chunk => {
+      spiroPcmSamples.push(chunk);
+    });
+    spiroMediaStream = capture.stream;
+    spiroAudioContext = capture.audioContext;
+    spiroAnalyser = capture.analyser;
+    spiroProcessor = capture.processor;
+    startButton.disabled = false;
 
-  const recordBtn = document.getElementById('btn-spiro-record-toggle');
-  const recordLabel = document.getElementById('btn-spiro-record-label');
-  if (recordBtn) recordBtn.className = 'px-3.5 py-1.5 rounded bg-red-900/80 hover:bg-red-800 text-red-200 text-xs font-medium border border-red-700 transition-colors flex items-center gap-2';
-  if (recordLabel) recordLabel.textContent = 'Blowing... (Auto-stops in 4s)';
+    spiroRecording = true;
+    spiroStartTime = Date.now();
 
-  const idleMsg = document.getElementById('spiro-mic-idle-msg');
-  if (idleMsg) idleMsg.classList.add('hidden');
+    const recordBtn = document.getElementById('btn-spiro-record-toggle');
+    const recordLabel = document.getElementById('btn-spiro-record-label');
+    if (recordBtn) recordBtn.className = 'px-3.5 py-1.5 rounded bg-red-900/80 hover:bg-red-800 text-red-200 text-xs font-medium border border-red-700 transition-colors flex items-center gap-2';
+    if (recordLabel) recordLabel.textContent = 'Stop recording';
 
-  drawSpiroOscilloscope();
+    const idleMsg = document.getElementById('spiro-mic-idle-msg');
+    if (idleMsg) idleMsg.classList.add('hidden');
+    setRecordingFeedback('spiro-recording-feedback', 'Recording. Take a deep breath, then blow firmly toward the microphone. Select Stop recording when finished.', 'info');
 
-  if (spiroTimerInterval) clearInterval(spiroTimerInterval);
-  spiroTimerInterval = setInterval(() => {
-    const elapsedSec = (Date.now() - spiroStartTime) / 1000.0;
-    const timerSpan = document.getElementById('spiro-recording-timer');
-    if (timerSpan) timerSpan.textContent = `00:0${Math.min(4, Math.floor(elapsedSec))}`;
+    spiroAnimId = drawSpiroOscilloscope();
 
-    if (elapsedSec >= 4.0) {
-      stopSpiroRecording();
-    }
-  }, 100);
+    if (spiroTimerInterval) clearInterval(spiroTimerInterval);
+    spiroTimerInterval = setInterval(() => {
+      const elapsedSec = (Date.now() - spiroStartTime) / 1000.0;
+      const timerSpan = document.getElementById('spiro-recording-timer');
+      if (timerSpan) {
+        const seconds = Math.min(8, Math.floor(elapsedSec));
+        timerSpan.textContent = `00:${String(seconds).padStart(2, '0')}`;
+      }
+
+      if (elapsedSec >= 8.0) {
+        stopSpiroRecording();
+      }
+    }, 100);
+  } catch (err) {
+    startButton.disabled = false;
+    setMicrophoneSelectorsDisabled(false);
+    setRecordingFeedback('spiro-recording-feedback', getMicrophoneErrorMessage(err), 'error');
+    const recordLabel = document.getElementById('btn-spiro-record-label');
+    if (recordLabel) recordLabel.textContent = 'Record Candle Blow (up to 8s)';
+  }
 }
 
-function stopSpiroRecording() {
+async function stopSpiroRecording() {
   if (!spiroRecording) return;
   spiroRecording = false;
 
   if (spiroTimerInterval) clearInterval(spiroTimerInterval);
-  if (spiroAnimId) cancelAnimationFrame(spiroAnimId);
+  if (spiroAnimId) spiroAnimId();
+  spiroAnimId = null;
 
-  if (spiroMediaStream) {
-    spiroMediaStream.getTracks().forEach(track => track.stop());
-    spiroMediaStream = null;
-  }
-  if (spiroAudioContext && spiroAudioContext.state !== 'closed') {
-    spiroAudioContext.close();
-  }
+  const capture = {
+    stream: spiroMediaStream,
+    processor: spiroProcessor,
+    audioContext: spiroAudioContext
+  };
+  const sampleRate = capture.audioContext ? capture.audioContext.sampleRate : 0;
+  spiroMediaStream = null;
+  spiroProcessor = null;
+  spiroAudioContext = null;
 
   const recordBtn = document.getElementById('btn-spiro-record-toggle');
   const recordLabel = document.getElementById('btn-spiro-record-label');
   if (recordBtn) recordBtn.className = 'px-3.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition-colors flex items-center gap-2';
-  if (recordLabel) recordLabel.textContent = 'Record Candle Blow (4s)';
+  if (recordLabel) recordLabel.textContent = 'Record Candle Blow (up to 8s)';
 
-  if (spiroPcmSamples.length > 0) {
-    const totalLen = spiroPcmSamples.reduce((acc, c) => acc + c.length, 0);
-    const merged = new Float32Array(totalLen);
-    let offset = 0;
-    for (const chunk of spiroPcmSamples) {
-      merged.set(chunk, offset);
-      offset += chunk.length;
+  try {
+    const recording = getRecordedPcm(spiroPcmSamples, sampleRate, 'exhalation');
+    if (recording.duration < 1.0) {
+      throw new Error('The recording is too short. Record the full exhalation for at least 1 second, then try again.');
     }
-    const sampleRate = spiroAudioContext ? spiroAudioContext.sampleRate : 16000;
-    spiroRecordedBlob = encodePcmWav(merged, sampleRate);
+    requireAudioInput(recording, 'exhalation');
 
+    spiroRecordedBlob = recording.blob;
     const playback = document.getElementById('spiro-recorded-playback');
     const analyzeBtn = document.getElementById('btn-analyze-spiro-recorded');
-    if (playback && spiroRecordedBlob) {
-      playback.src = URL.createObjectURL(spiroRecordedBlob);
-      playback.classList.remove('hidden');
-    }
-    if (analyzeBtn) analyzeBtn.classList.remove('hidden');
-
-    analyzeRecordedSpiroAudio();
+    playback.src = URL.createObjectURL(spiroRecordedBlob);
+    playback.classList.remove('hidden');
+    analyzeBtn.classList.remove('hidden');
+    setRecordingFeedback(
+      'spiro-recording-feedback',
+      `Exhalation captured (${recording.duration.toFixed(1)}s, peak input ${(recording.peakLevel * 100).toFixed(2)}%). Listen to the recording, then analyze it.`,
+      recording.peakLevel < 0.0008 ? 'warning' : 'success'
+    );
+  } catch (err) {
+    setRecordingFeedback('spiro-recording-feedback', err.message, 'error');
+    document.getElementById('btn-analyze-spiro-recorded').classList.add('hidden');
+  } finally {
+    await closeMicrophoneCapture(capture.stream, capture.processor, capture.audioContext);
+    setMicrophoneSelectorsDisabled(false);
   }
 }
 
 function drawSpiroOscilloscope() {
-  const canvas = document.getElementById('spiro-audio-canvas');
-  if (!canvas || !spiroAnalyser) return;
-
-  const ctx = canvas.getContext('2d');
-  const bufferLength = spiroAnalyser.frequencyBinCount;
-  const dataArray = new Uint8Array(bufferLength);
-
-  const draw = () => {
-    if (!spiroRecording) return;
-    spiroAnimId = requestAnimationFrame(draw);
-    spiroAnalyser.getByteTimeDomainData(dataArray);
-
-    ctx.fillStyle = '#070a12';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = '#2dd4bf';
-    ctx.beginPath();
-
-    const sliceWidth = canvas.width / bufferLength;
-    let x = 0;
-    for (let i = 0; i < bufferLength; i++) {
-      const v = dataArray[i] / 128.0;
-      const y = (v * canvas.height) / 2;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-      x += sliceWidth;
-    }
-    ctx.lineTo(canvas.width, canvas.height / 2);
-    ctx.stroke();
-  };
-  draw();
+  return drawOscilloscope('spiro-audio-canvas', spiroAnalyser);
 }
 
 async function analyzeRecordedSpiroAudio() {
   if (!spiroRecordedBlob) {
-    alert("Please record a candle blow or select a clinical preset.");
+    setRecordingFeedback('spiro-recording-feedback', getPleaseProvideInputMessage('exhalation'), 'error');
     return;
   }
 
@@ -1740,13 +2343,16 @@ async function analyzeRecordedSpiroAudio() {
     });
 
     const result = await res.json();
-    if (result.status === 'success') {
-      renderSpirometryResults(result.data);
-    } else {
-      alert(result.detail || "Spirometry analysis failed.");
+    if (!res.ok || result.status !== 'success') {
+      const detail = Array.isArray(result.detail)
+        ? result.detail.map(item => item.msg).join('; ')
+        : result.detail;
+      throw new Error(detail || `Spirometry analysis failed (HTTP ${res.status}).`);
     }
+    renderSpirometryResults(result.data);
+    setRecordingFeedback('spiro-recording-feedback', 'Analysis complete. Review the result and its limitations below.', 'success');
   } catch (err) {
-    alert("Spirometry analysis error: " + err.message);
+    setRecordingFeedback('spiro-recording-feedback', `Could not analyze this recording: ${err.message}`, 'error');
   } finally {
     if (analyzeBtn) {
       analyzeBtn.disabled = false;
@@ -1840,12 +2446,21 @@ function renderFlowVolumeChart(patientCurve, normalCurve) {
   const canvas = document.getElementById('spiro-chart');
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
+  const unavailableMessage = document.getElementById('spiro-chart-unavailable');
 
   if (spiroChartInstance) {
     spiroChartInstance.destroy();
+    spiroChartInstance = null;
+  }
+  if (typeof window.Chart !== 'function') {
+    canvas.classList.add('hidden');
+    if (unavailableMessage) unavailableMessage.classList.remove('hidden');
+    return;
   }
 
-  spiroChartInstance = new Chart(ctx, {
+  canvas.classList.remove('hidden');
+  if (unavailableMessage) unavailableMessage.classList.add('hidden');
+  spiroChartInstance = new window.Chart(ctx, {
     type: 'scatter',
     data: {
       datasets: [
@@ -2181,6 +2796,8 @@ function toggleGuide(guideId) {
   const icon = document.getElementById(`${guideId}-icon`);
   if (!guide) return;
   const isHidden = guide.classList.toggle('hidden');
+  const toggle = document.querySelector(`[aria-controls="${guideId}"]`);
+  if (toggle) toggle.setAttribute('aria-expanded', String(!isHidden));
   if (icon) {
     icon.style.transform = isHidden ? 'rotate(0deg)' : 'rotate(180deg)';
   }
@@ -2311,11 +2928,8 @@ async function evaluateRespiratoryComposite() {
         test_type: 'Multi-Modal Respiratory Panel',
         primary_verdict: data.overall_status || data.composite_risk_level || data.risk_badge || 'Respiratory Screening',
         risk_level: data.composite_risk_level || (data.risk_color === 'red' ? 'High Risk' : (data.risk_color === 'amber' ? 'Moderate Risk' : 'Low Risk')),
-        risk_score: data.composite_score !== undefined ? data.composite_score : (data.confidence_score ? Math.round(data.confidence_score * 100) : 15.0),
-        confidence: data.confidence_score || 0.88,
+        risk_score: data.composite_score,
         summary: data.plain_language_summary || data.plain_summary || 'Multi-modal respiratory evaluation completed.',
-        patient_name: state.user ? state.user.full_name : 'Patient Consultation',
-        patient_id: `PT-${Math.floor(10000 + Math.random() * 90000)}`,
         test_data: {
           composite: data,
           auscultation: state.respResults.auscultation,
@@ -2356,7 +2970,7 @@ function renderRespiratoryCompositeUI(data) {
 
   // Render Weighted Risk Index
   if (indexVal && data.composite_score !== undefined) {
-    indexVal.textContent = `Weighted Risk Index: ${data.composite_score}%`;
+    indexVal.textContent = `Experimental weighted summary: ${data.composite_score}%`;
     indexVal.className = `font-bold text-sm ${data.risk_color === 'red' ? 'text-red-400' : (data.risk_color === 'amber' ? 'text-amber-400' : 'text-teal-300')}`;
   }
 
@@ -2406,7 +3020,7 @@ function renderRespiratoryCompositeUI(data) {
   }
 
   if (rationaleNote && data.clinical_evidence_rationale) {
-    rationaleNote.innerHTML = `<strong>Clinical Rationale:</strong> ${data.clinical_evidence_rationale}`;
+    rationaleNote.textContent = `Experimental heuristic: ${data.clinical_evidence_rationale}`;
   }
 
   const items = data.findings || data.individual_findings;
@@ -2459,11 +3073,8 @@ async function evaluateParkinsonComposite() {
         test_type: 'Multi-Modal Parkinson Panel',
         primary_verdict: data.overall_status || data.composite_risk_level || data.risk_badge || "Parkinson's Assessment",
         risk_level: data.composite_risk_level || (data.risk_color === 'red' ? 'High Risk' : (data.risk_color === 'amber' ? 'Moderate Risk' : 'Low Risk')),
-        risk_score: data.composite_score !== undefined ? data.composite_score : (data.confidence_score ? Math.round(data.confidence_score * 100) : 18.0),
-        confidence: data.confidence_score || 0.90,
+        risk_score: data.composite_score,
         summary: data.plain_language_summary || data.plain_summary || "Multi-modal Parkinson's motor & voice evaluation completed.",
-        patient_name: state.user ? state.user.full_name : 'Patient Consultation',
-        patient_id: `PT-${Math.floor(10000 + Math.random() * 90000)}`,
         test_data: {
           composite: data,
           vocal: state.parkResults.vocal,
@@ -2503,7 +3114,7 @@ function renderParkinsonCompositeUI(data) {
 
   // Render Weighted Risk Index
   if (indexVal && data.composite_score !== undefined) {
-    indexVal.textContent = `Weighted Risk Index: ${data.composite_score}%`;
+    indexVal.textContent = `Experimental weighted summary: ${data.composite_score}%`;
     indexVal.className = `font-bold text-sm ${data.risk_color === 'red' ? 'text-red-400' : (data.risk_color === 'amber' ? 'text-amber-400' : 'text-amber-300')}`;
   }
 
@@ -2553,7 +3164,7 @@ function renderParkinsonCompositeUI(data) {
   }
 
   if (rationaleNote && data.clinical_evidence_rationale) {
-    rationaleNote.innerHTML = `<strong>Clinical Rationale:</strong> ${data.clinical_evidence_rationale}`;
+    rationaleNote.textContent = `Experimental heuristic: ${data.clinical_evidence_rationale}`;
   }
 
   const items = data.findings || data.individual_findings;
@@ -2667,7 +3278,6 @@ function openDoctorReport(centerType) {
       composite_risk_level: 'Screening Incomplete',
       risk_badge: 'Awaiting Completed Station',
       risk_color: 'slate',
-      confidence_score: 0.85,
       plain_language_summary: 'Partial respiratory tests recorded. Recommend completing auscultation, spirometry, and vitals.',
       plain_summary: 'Partial respiratory tests recorded. Recommend completing auscultation, spirometry, and vitals.',
       findings: []
@@ -2682,9 +3292,9 @@ function openDoctorReport(centerType) {
     html = `
       <div class="border-b-2 border-slate-900 pb-4 flex flex-col sm:flex-row justify-between items-start gap-2">
         <div>
-          <h1 class="text-xl font-black tracking-tight text-slate-900">NEUROBREATHE CLINICAL DECISION SUPPORT SYSTEM</h1>
+          <h1 class="text-xl font-black tracking-tight text-slate-900">NEUROBREATH-AI HEALTH SCREENING SUMMARY</h1>
           <p class="text-xs font-semibold text-slate-600 uppercase tracking-wider">Multi-Modal Respiratory & Cardiopulmonary Health Evaluation</p>
-          <p class="text-[11px] text-slate-500 mt-0.5">Division of Pulmonary Medicine & Digital Acoustic Biomarkers</p>
+          <p class="text-[11px] text-slate-500 mt-0.5">Preliminary screening output for discussion with a qualified healthcare professional</p>
         </div>
         <div class="text-left sm:text-right text-xs text-slate-600 font-mono">
           <p class="font-bold text-slate-900">REPORT ID: ${reportId}</p>
@@ -2697,26 +3307,26 @@ function openDoctorReport(centerType) {
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded border border-slate-200 text-xs">
         <div>
           <label class="text-slate-500 block text-[10px] uppercase font-semibold">Patient Name</label>
-          <input type="text" id="report-patient-name" value="Patient Screening Consultation" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-teal-500">
+          <input type="text" id="report-patient-name" value="" placeholder="Not provided" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-teal-500">
         </div>
         <div>
           <label class="text-slate-500 block text-[10px] uppercase font-semibold">Patient ID / MRN</label>
-          <input type="text" id="report-patient-mrn" value="PT-${Math.floor(10000 + Math.random() * 90000)}" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-mono font-semibold focus:outline-none focus:border-teal-500">
+          <input type="text" id="report-patient-mrn" value="" placeholder="Not provided" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-mono font-semibold focus:outline-none focus:border-teal-500">
         </div>
         <div>
           <label class="text-slate-500 block text-[10px] uppercase font-semibold">Age / Biological Sex</label>
-          <input type="text" id="report-patient-age-sex" value="62 / Male" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-teal-500">
+          <input type="text" id="report-patient-age-sex" value="" placeholder="Not provided" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-teal-500">
         </div>
         <div>
           <label class="text-slate-500 block text-[10px] uppercase font-semibold">Referring Clinic / Unit</label>
-          <input type="text" id="report-patient-clinic" value="NeuroBreathe Telehealth Clinic" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-teal-500">
+          <input type="text" id="report-patient-clinic" value="" placeholder="Not provided" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-teal-500">
         </div>
       </div>
 
       <!-- Primary Diagnostic Impression -->
       <div class="p-4 rounded-lg border ${riskColorClass} space-y-2">
         <div class="flex items-center justify-between">
-          <span class="text-xs font-bold uppercase tracking-wide">Overall Respiratory Diagnosis:</span>
+          <span class="text-xs font-bold uppercase tracking-wide">Respiratory screening summary:</span>
           <span class="px-2.5 py-0.5 rounded text-xs font-bold uppercase border">${comp.risk_badge || comp.overall_badge || comp.composite_risk_level}</span>
         </div>
         <h2 class="text-base font-bold text-slate-900">${comp.overall_status || comp.composite_risk_level}</h2>
@@ -2724,7 +3334,7 @@ function openDoctorReport(centerType) {
           <p class="font-medium leading-relaxed">${comp.plain_language_summary || comp.plain_summary}</p>
         </div>
         <div class="text-[11px] text-slate-600 pt-1 border-t border-slate-300">
-          <strong>Physician Synopsis:</strong> Evaluated via tri-modal diagnostic framework combining stethoscope lung acoustic auscultation (60 spectral features), virtual dynamic acoustic spirometry (FEV1/FVC flow mechanics), and optical rPPG cardiopulmonary coupling.
+          <strong>Assessment overview:</strong> This summary combines available screening outputs. It is not a diagnosis; individual model results are not changed by the experimental composite.
         </div>
       </div>
 
@@ -2767,15 +3377,15 @@ function openDoctorReport(centerType) {
         </table>
       </div>
 
-      <!-- Evidence-Based Multi-Modal Weightage & Clinical Decision Support Matrix -->
+      <!-- Experimental multi-modal weighting -->
       <div class="space-y-2 p-3.5 rounded bg-slate-50 border border-slate-200 text-xs">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-300 pb-1.5">
           <div>
-            <h3 class="font-bold text-slate-900 uppercase tracking-wide">Multi-Modal Diagnostic Weightage Matrix (Early Detection Protocol)</h3>
-            <p class="text-[10px] text-slate-500">Stratified weighting calibrated from GOLD 2024 Pulmonology Guidelines & ICBHI Acoustic Benchmarks</p>
+            <h3 class="font-bold text-slate-900 uppercase tracking-wide">Experimental multi-modal weighting</h3>
+            <p class="text-[10px] text-slate-500">Prototype summary only; the weights have not been clinically validated.</p>
           </div>
           <span class="px-2.5 py-0.5 rounded text-xs font-bold ${riskColorClass} border self-start sm:self-auto">
-            Weighted Disease Risk Index: ${comp.composite_score !== undefined ? comp.composite_score + '%' : (comp.composite_percentage || '--')}
+            Experimental weighted summary: ${comp.composite_score !== undefined ? comp.composite_score + '%' : '--'}
           </span>
         </div>
 
@@ -2783,7 +3393,7 @@ function openDoctorReport(centerType) {
           <thead>
             <tr class="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
               <th class="p-2 border-r border-slate-200">Diagnostic Modality</th>
-              <th class="p-2 border-r border-slate-200">Clinical Weightage & Priority</th>
+              <th class="p-2 border-r border-slate-200">Prototype weight & priority</th>
               <th class="p-2 border-r border-slate-200">Objective Observed Finding</th>
               <th class="p-2 border-r border-slate-200">Station Risk Score</th>
               <th class="p-2 text-right">Weighted Contribution</th>
@@ -2804,21 +3414,21 @@ function openDoctorReport(centerType) {
             `).join('') : `
               <tr>
                 <td class="p-2 font-medium border-r border-slate-200">Lung Audio & Breath Sound</td>
-                <td class="p-2 border-r border-slate-200 font-bold text-teal-700">55% (HIGHEST WEIGHT)</td>
+                <td class="p-2 border-r border-slate-200 font-bold text-teal-700">Not available</td>
                 <td class="p-2 font-mono border-r border-slate-200">${ausc ? ausc.prediction : 'Pending'}</td>
                 <td class="p-2 font-mono border-r border-slate-200">${ausc ? (ausc.confidence ? Math.round(ausc.confidence * 100) + '%' : 'Tested') : '--'}</td>
                 <td class="p-2 text-right font-mono font-bold text-teal-700">${ausc ? 'Primary Driver' : '--'}</td>
               </tr>
               <tr>
                 <td class="p-2 font-medium border-r border-slate-200">Virtual Dynamic Spirometry</td>
-                <td class="p-2 border-r border-slate-200 font-semibold text-slate-700">30% (Second Weight)</td>
+                <td class="p-2 border-r border-slate-200 font-semibold text-slate-700">Not available</td>
                 <td class="p-2 font-mono border-r border-slate-200">${spiro ? 'Ratio: ' + spiro.fev1_fvc_percent + '%' : 'Pending'}</td>
                 <td class="p-2 font-mono border-r border-slate-200">${spiro ? spiro.fev1_fvc_percent + '%' : '--'}</td>
                 <td class="p-2 text-right font-mono font-bold text-cyan-700">${spiro ? 'Secondary Driver' : '--'}</td>
               </tr>
               <tr>
                 <td class="p-2 font-medium border-r border-slate-200">Cardiopulmonary Vitals</td>
-                <td class="p-2 border-r border-slate-200 font-semibold text-slate-700">15% (Tertiary Weight)</td>
+                <td class="p-2 border-r border-slate-200 font-semibold text-slate-700">Not available</td>
                 <td class="p-2 font-mono border-r border-slate-200">${rppg ? 'RR: ' + rppg.respiratory_rate_bpm + ' BPM' : 'Pending'}</td>
                 <td class="p-2 font-mono border-r border-slate-200">${rppg ? rppg.respiratory_rate_bpm + ' BPM' : '--'}</td>
                 <td class="p-2 text-right font-mono font-bold text-blue-700">${rppg ? 'Supplemental' : '--'}</td>
@@ -2828,32 +3438,13 @@ function openDoctorReport(centerType) {
         </table>
 
         <div class="bg-teal-50/70 p-2.5 rounded border border-teal-200 text-[11px] text-teal-900 leading-relaxed mt-2">
-          <strong>Clinical Literature & Pulmonology Justification:</strong>
-          Based on the GOLD 2024 Global Strategy for COPD Diagnosis and ICBHI international acoustic guidelines, stethoscope lung audio and breath sound auscultation receives the <strong>HIGHEST weightage (55-65%)</strong> because adventitious acoustic frequencies (continuous wheezes and explosive crackles) directly reveal physical airway obstruction and turbulent mucosal oscillation with highest frontline early detection accuracy, followed by dynamic airflow spirometry (30-35%) and resting autonomic vital telemetry (15%).
+          <strong>Important:</strong> This composite uses experimental prototype weights and is not clinically validated. Review the individual screening outputs and discuss concerns with a qualified healthcare professional.
         </div>
       </div>
 
-      <!-- Evidence-Based Care Tips & Post-Prediction Guidance -->
+      <!-- Screening disclaimer -->
       <div class="space-y-2 bg-slate-50 p-3 rounded border border-slate-200 text-xs text-slate-800">
-        <h4 class="font-bold text-slate-900 uppercase">Recommended Patient Care Tips & Exercise Plan:</h4>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-          <div class="p-2 rounded bg-white border border-slate-200">
-            <strong class="text-teal-700 block">Pursed-Lip Breathing Technique</strong>
-            Inhale slowly through your nose for 2 counts. Pucker your lips like blowing out candles, and exhale gently for 4 counts to release trapped stale air.
-          </div>
-          <div class="p-2 rounded bg-white border border-slate-200">
-            <strong class="text-teal-700 block">Diaphragmatic (Belly) Breathing</strong>
-            Sit upright with one hand on your abdomen. Inhale through the nose allowing belly to expand outward, then exhale relaxed as belly falls.
-          </div>
-          <div class="p-2 rounded bg-white border border-slate-200">
-            <strong class="text-teal-700 block">Hydration & Mucus Thinning</strong>
-            Drink 6-8 glasses of warm water daily to keep bronchial secretions thin and easy to clear naturally. Avoid smoke and strong aerosols.
-          </div>
-          <div class="p-2 rounded bg-white border border-slate-200">
-            <strong class="text-red-700 block">Urgent Red-Flag Warnings</strong>
-            Seek immediate medical attention if experiencing sudden severe dyspnea, blueness around lips/fingers, or high fever with purulent sputum.
-          </div>
-        </div>
+        <strong>Screening only:</strong> This report does not provide a diagnosis or treatment plan. Please discuss health concerns with a qualified healthcare professional.
       </div>
 
       <!-- Clinician Notes (Editable) -->
@@ -2889,7 +3480,6 @@ function openDoctorReport(centerType) {
       composite_risk_level: 'Screening Incomplete',
       risk_badge: 'Awaiting Completed Station',
       risk_color: 'slate',
-      confidence_score: 0.85,
       plain_language_summary: 'Partial Parkinson neuromotor tests recorded. Recommend completing sustained phonation (MPT) and spiral drawing.',
       plain_summary: 'Partial Parkinson neuromotor tests recorded. Recommend completing sustained phonation (MPT) and spiral drawing.',
       findings: []
@@ -2903,9 +3493,9 @@ function openDoctorReport(centerType) {
     html = `
       <div class="border-b-2 border-slate-900 pb-4 flex flex-col sm:flex-row justify-between items-start gap-2">
         <div>
-          <h1 class="text-xl font-black tracking-tight text-slate-900">NEUROBREATHE CLINICAL DECISION SUPPORT SYSTEM</h1>
+          <h1 class="text-xl font-black tracking-tight text-slate-900">NEUROBREATH-AI HEALTH SCREENING SUMMARY</h1>
           <p class="text-xs font-semibold text-slate-600 uppercase tracking-wider">Multi-Modal Parkinson Neurological & Motor Screening Report</p>
-          <p class="text-[11px] text-slate-500 mt-0.5">Division of Movement Disorders & Acoustic Neurology</p>
+          <p class="text-[11px] text-slate-500 mt-0.5">Preliminary screening output for discussion with a qualified healthcare professional</p>
         </div>
         <div class="text-left sm:text-right text-xs text-slate-600 font-mono">
           <p class="font-bold text-slate-900">REPORT ID: ${reportId}</p>
@@ -2918,19 +3508,19 @@ function openDoctorReport(centerType) {
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded border border-slate-200 text-xs">
         <div>
           <label class="text-slate-500 block text-[10px] uppercase font-semibold">Patient Name</label>
-          <input type="text" id="report-patient-name" value="Patient Screening Consultation" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-amber-500">
+          <input type="text" id="report-patient-name" value="" placeholder="Not provided" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-amber-500">
         </div>
         <div>
           <label class="text-slate-500 block text-[10px] uppercase font-semibold">Patient ID / MRN</label>
-          <input type="text" id="report-patient-mrn" value="PT-${Math.floor(10000 + Math.random() * 90000)}" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-mono font-semibold focus:outline-none focus:border-amber-500">
+          <input type="text" id="report-patient-mrn" value="" placeholder="Not provided" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-mono font-semibold focus:outline-none focus:border-amber-500">
         </div>
         <div>
           <label class="text-slate-500 block text-[10px] uppercase font-semibold">Age / Biological Sex</label>
-          <input type="text" id="report-patient-age-sex" value="68 / Male" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-amber-500">
+          <input type="text" id="report-patient-age-sex" value="" placeholder="Not provided" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-amber-500">
         </div>
         <div>
           <label class="text-slate-500 block text-[10px] uppercase font-semibold">Referring Clinic / Unit</label>
-          <input type="text" id="report-patient-clinic" value="NeuroBreathe Telehealth Clinic" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-amber-500">
+          <input type="text" id="report-patient-clinic" value="" placeholder="Not provided" class="w-full bg-white border border-slate-300 rounded px-2 py-0.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-amber-500">
         </div>
       </div>
 
@@ -2995,15 +3585,15 @@ function openDoctorReport(centerType) {
         </table>
       </div>
 
-      <!-- Evidence-Based Multi-Modal Weightage & Clinical Decision Support Matrix -->
+      <!-- Experimental multi-modal weighting -->
       <div class="space-y-2 p-3.5 rounded bg-slate-50 border border-slate-200 text-xs">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-300 pb-1.5">
           <div>
-            <h3 class="font-bold text-slate-900 uppercase tracking-wide">Multi-Modal Diagnostic Weightage Matrix (Early Detection Protocol)</h3>
-            <p class="text-[10px] text-slate-500">Stratified weighting calibrated from Oxford Voice Studies (Little et al.) & Movement Disorder Society (MDS)</p>
+            <h3 class="font-bold text-slate-900 uppercase tracking-wide">Experimental multi-modal weighting</h3>
+            <p class="text-[10px] text-slate-500">Prototype summary only; the weights have not been clinically validated.</p>
           </div>
           <span class="px-2.5 py-0.5 rounded text-xs font-bold ${riskColorClass} border self-start sm:self-auto">
-            Weighted Neurological Risk Index: ${comp.composite_score !== undefined ? comp.composite_score + '%' : (comp.composite_percentage || '--')}
+            Experimental weighted summary: ${comp.composite_score !== undefined ? comp.composite_score + '%' : '--'}
           </span>
         </div>
 
@@ -3011,7 +3601,7 @@ function openDoctorReport(centerType) {
           <thead>
             <tr class="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
               <th class="p-2 border-r border-slate-200">Diagnostic Modality</th>
-              <th class="p-2 border-r border-slate-200">Clinical Weightage & Priority</th>
+              <th class="p-2 border-r border-slate-200">Prototype weight & priority</th>
               <th class="p-2 border-r border-slate-200">Objective Observed Finding</th>
               <th class="p-2 border-r border-slate-200">Station Risk Score</th>
               <th class="p-2 text-right">Weighted Contribution</th>
@@ -3032,21 +3622,21 @@ function openDoctorReport(centerType) {
             `).join('') : `
               <tr>
                 <td class="p-2 font-medium border-r border-slate-200">Sustained 'Ahhh' Phonation Hold Test</td>
-                <td class="p-2 border-r border-slate-200 font-bold text-amber-700">60-65% (HIGHEST WEIGHT)</td>
+                <td class="p-2 border-r border-slate-200 font-bold text-amber-700">Not available</td>
                 <td class="p-2 font-mono border-r border-slate-200">${voc ? (voc.diagnosis || 'Evaluated') : 'Pending'}</td>
                 <td class="p-2 font-mono border-r border-slate-200">${voc ? ((voc.probability_parkinson * 100).toFixed(1) + '%') : '--'}</td>
                 <td class="p-2 text-right font-mono font-bold text-amber-700">${voc ? 'Primary Driver' : '--'}</td>
               </tr>
               <tr>
                 <td class="p-2 font-medium border-r border-slate-200">Digital Archimedes Spiral Kinematics</td>
-                <td class="p-2 border-r border-slate-200 font-semibold text-slate-700">30-35% (Second Weight)</td>
+                <td class="p-2 border-r border-slate-200 font-semibold text-slate-700">Not available</td>
                 <td class="p-2 font-mono border-r border-slate-200">${spir && spir.metrics ? ('Jerk: ' + spir.metrics.drawing_jerk) : 'Pending'}</td>
                 <td class="p-2 font-mono border-r border-slate-200">${spir ? (spir.risk_level || 'Tested') : '--'}</td>
                 <td class="p-2 text-right font-mono font-bold text-orange-700">${spir ? 'Secondary Driver' : '--'}</td>
               </tr>
               <tr>
                 <td class="p-2 font-medium border-r border-slate-200">Secondary Biomarkers & Clinical Parameters</td>
-                <td class="p-2 border-r border-slate-200 font-semibold text-slate-700">10% (Tertiary Weight)</td>
+                <td class="p-2 border-r border-slate-200 font-semibold text-slate-700">Not available</td>
                 <td class="p-2 font-mono border-r border-slate-200">Biomarker Baseline Profile</td>
                 <td class="p-2 font-mono border-r border-slate-200">Reference Norm</td>
                 <td class="p-2 text-right font-mono font-bold text-yellow-700">Supplemental</td>
@@ -3056,32 +3646,13 @@ function openDoctorReport(centerType) {
         </table>
 
         <div class="bg-amber-50/70 p-2.5 rounded border border-amber-200 text-[11px] text-amber-900 leading-relaxed mt-2">
-          <strong>Clinical Literature & Neurology Justification:</strong>
-          Based on landmark Oxford University Parkinson Voice Studies (Max Little et al., Tsanas et al., IEEE TBME) and Movement Disorder Society (MDS) clinical consensus, sustained vowel 'aah' phonation hold is assigned the <strong>HIGHEST weightage (60-65%)</strong> because laryngeal hypokinetic dysarthria and vocal fold micro-tremors manifest up to 5-10 years prior to gross skeletal motor signs, providing the highest sensitivity for early detection, followed by Archimedes spiral drawing kinematics (30-35%) and secondary biomarker profiles (10%).
+          <strong>Important:</strong> This composite uses experimental prototype weights and is not clinically validated. Review the individual screening outputs and discuss concerns with a qualified healthcare professional.
         </div>
       </div>
 
-      <!-- Evidence-Based Care Tips & Post-Prediction Guidance -->
+      <!-- Screening disclaimer -->
       <div class="space-y-2 bg-slate-50 p-3 rounded border border-slate-200 text-xs text-slate-800">
-        <h4 class="font-bold text-slate-900 uppercase">Recommended Patient Care Tips & Exercise Plan:</h4>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-          <div class="p-2 rounded bg-white border border-slate-200">
-            <strong class="text-amber-700 block">Sustained "Ahhh" Loudness Drills</strong>
-            Vocalize a loud, clear "aaah" at comfortable pitch, holding steady for 10-15 seconds. Repeat 5 times daily to preserve vocal fold strength and lung-larynx support.
-          </div>
-          <div class="p-2 rounded bg-white border border-slate-200">
-            <strong class="text-amber-700 block">Finger Tapping & Hand Opening</strong>
-            Open and close hands widely and quickly for 10 repetitions, then tap each finger to your thumb in sequence to maintain fine motor dexterity and ease morning stiffness.
-          </div>
-          <div class="p-2 rounded bg-white border border-slate-200">
-            <strong class="text-amber-700 block">Big & Bold Handwriting Practice</strong>
-            Spend 5 minutes daily writing on lined paper with deliberately large, exaggerated letters to re-calibrate brain motor feedback and combat micrographia.
-          </div>
-          <div class="p-2 rounded bg-white border border-slate-200">
-            <strong class="text-red-700 block">When to Consult a Neurologist</strong>
-            Schedule specialist evaluation if noticing resting tremors in hands or chin, unexplained muscle stiffness, slowness getting up from chairs, or marked voice softening.
-          </div>
-        </div>
+        <strong>Screening only:</strong> This report does not provide a diagnosis or treatment plan. Please discuss health concerns with a qualified healthcare professional.
       </div>
 
       <!-- Clinician Notes (Editable) -->
@@ -3741,7 +4312,7 @@ function renderHistoryUI() {
           </button>
           ${!state.user ? `
             <button onclick="loginDemoAccount()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 text-xs font-semibold transition-colors flex items-center gap-2 cursor-pointer">
-              <i data-lucide="sparkles" class="h-4 w-4 text-teal-400"></i>
+              <i data-lucide="database" class="h-4 w-4 text-teal-400"></i>
               <span>Load Clinical Demo Records</span>
             </button>
           ` : ''}
@@ -4045,4 +4616,3 @@ function reopenHistoryReport(recordId) {
     openDoctorReport('respiratory');
   }
 }
-

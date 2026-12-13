@@ -98,7 +98,10 @@ async def predict_audio_file(
         # Save file to temp directory
         content = await file.read()
         if len(content) == 0:
-            raise HTTPException(status_code=400, detail="Uploaded audio file is empty.")
+            raise HTTPException(
+                status_code=400,
+                detail="No breath audio detected. Please provide lung-sound audio from a file or microphone, then try again."
+            )
 
         with open(temp_path, "wb") as f:
             f.write(content)
@@ -153,7 +156,10 @@ async def test_virtual_spirometry(file: UploadFile = File(...)):
     try:
         content = await file.read()
         if len(content) == 0:
-            raise HTTPException(status_code=400, detail="Exhalation audio file is empty.")
+            raise HTTPException(
+                status_code=400,
+                detail="Please provide forced-breath audio from a microphone, then try again."
+            )
 
         with open(temp_path, "wb") as f:
             f.write(content)
@@ -214,8 +220,8 @@ class RespiratoryCompositeRequest(BaseModel):
 async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
     """
     Combines lung sound auscultation, virtual spirometry, and optical vitals into
-    a unified composite respiratory health diagnosis with evidence-based clinical weightages
-    (highest weight assigned to lung audio & breath sounds for early airway detection).
+    an experimental weighted respiratory summary. It is not clinically validated and does
+    not replace or alter any individual model result.
     """
     ausc = req.auscultation
     spiro = req.spirometry
@@ -241,10 +247,7 @@ async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
     if o_active:
         total_signals += 1
 
-    # Base clinical weights:
-    # 1. Lung Audio & Breath Sounds: 55% (Highest Weight - Frontline Physical Biomarker)
-    # 2. Virtual Dynamic Spirometry: 30% (Second Highest - FEV1/FVC Airflow Limitation)
-    # 3. Cardiopulmonary Vitals: 15% (Tertiary - Tachypnea & Autonomic Coupling)
+    # Prototype weights are not clinically validated.
     if total_signals == 0:
         ausc_wt, spiro_wt, vitals_wt, other_wt = 55.0, 30.0, 15.0, 0.0
     elif a_active and s_active and v_active:
@@ -279,9 +282,10 @@ async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
         # Check for rapid breathing / tachypnea
         if "respiratory_rate" in ausc and isinstance(ausc["respiratory_rate"], dict):
             bpm = ausc["respiratory_rate"].get("bpm")
-            if bpm and bpm >= 22.0:
-                a_score = min(100.0, a_score + 10.0)
-                findings.append(f"Lung audio telemetry detected tachypnea ({bpm} breaths/min), elevating clinical concern.")
+            is_fast = ausc["respiratory_rate"].get("is_fast", False)
+            if (bpm and bpm >= 22.0) or is_fast:
+                a_score = max(80.0, min(100.0, a_score + 25.0))
+                findings.append(f"Lung audio telemetry detected tachypnea ({bpm} breaths/min), elevating clinical concern to High Risk.")
 
         if is_copd_ausc or a_score >= 50.0:
             copd_signals += 1
@@ -303,7 +307,7 @@ async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
             "weighted_contribution": round(ausc_wt * a_score / 100.0, 1),
             "status": a_status,
             "risk_color": a_color,
-            "clinical_rationale": "GOLD 2024 and ICBHI clinical guidelines establish lung acoustic auscultation as the frontline physical biomarker. Continuous adventitious breath sounds directly reflect bronchial obstruction."
+            "clinical_rationale": "Experimental prototype weighting only; not clinically validated."
         })
 
     # 2. Spirometry Scoring (Second Highest Weight: Dynamic Airflow Curve)
@@ -346,7 +350,7 @@ async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
             "weighted_contribution": round(spiro_wt * s_score / 100.0, 1),
             "status": s_status,
             "risk_color": s_color,
-            "clinical_rationale": "Gold standard physiological airflow measurement for confirming airway limitation and staging disease severity under GOLD diagnostic criteria."
+            "clinical_rationale": "Experimental prototype weighting only; not clinically validated."
         })
 
     # 3. Cardiopulmonary Vitals Scoring (Tertiary Weight)
@@ -380,7 +384,7 @@ async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
             "weighted_contribution": round(vitals_wt * v_score / 100.0, 1),
             "status": v_status,
             "risk_color": v_color,
-            "clinical_rationale": "Non-invasive autonomic and respiratory rate telemetry reflecting systemic cardiopulmonary compensation."
+            "clinical_rationale": "Experimental prototype weighting only; not clinically validated."
         })
 
     # 4. Other Secondary Tests
@@ -399,7 +403,7 @@ async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
             "weighted_contribution": round(other_wt * o_score / 100.0, 1),
             "status": "Supplemental Review",
             "risk_color": o_color,
-            "clinical_rationale": "Supplemental historical pulmonary markers and clinical metrics."
+            "clinical_rationale": "Experimental prototype weighting only; not clinically validated."
         })
 
     # Calculate Weighted Composite Score
@@ -416,19 +420,18 @@ async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
         overall_status = "Awaiting Respiratory Tests"
         overall_badge = "No Tests Completed"
         risk_color = "slate"
-        plain_summary = "Please complete at least one respiratory test (Lung Sound, Spirometry, or Vitals) to generate an assessment."
+        plain_summary = "Please complete at least one respiratory test (Lung Sound, Spirometry, or Vitals) to generate an experimental weighted summary."
     elif composite_score >= 60.0 or copd_signals >= 2 or (total_signals == 1 and copd_signals == 1):
-        overall_status = "Elevated Risk — Obstructive Airway Pattern Detected"
+        overall_status = "Elevated Risk - Obstructive Airway Pattern Detected"
         overall_badge = "High Suspicion of COPD / Obstruction"
         risk_color = "red"
         plain_summary = (
-            "Your evidence-weighted multi-modal assessment indicates airway narrowing and restricted airflow dynamics. "
-            "Stethoscope lung audio (clinical early detection priority) demonstrated acoustic wheezing/obstruction signatures. "
-            "Consultation with a pulmonologist or respiratory specialist is advised."
+            "The experimental weighted summary combines available lung-audio, spirometry, and/or vital-screening outputs. "
+            "It is not a diagnosis; discuss concerns with a qualified healthcare professional."
         )
     elif composite_score >= 38.0 or (copd_signals == 1 and total_signals > 1):
         overall_status = "Borderline / Mild Airway Limitation"
-        overall_badge = "Moderate Concern — Monitor Airway"
+        overall_badge = "Moderate Concern - Monitor Airway"
         risk_color = "amber"
         plain_summary = (
             "Your tests show mixed or mild indications of airway resistance. While one test showed restricted airflow, "
@@ -477,9 +480,8 @@ async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
     }
 
     clinical_evidence_rationale = (
-        "Diagnostic weightages are calibrated following GOLD 2024 (Global Initiative for Chronic Obstructive Lung Disease) "
-        "and ICBHI standards: direct lung acoustic auscultation carries the HIGHEST diagnostic weight (55-65%) for immediate "
-        "airway pathology, followed by dynamic spirometric airflow emptying (30-35%), and autonomic vital telemetry (15%)."
+        "This composite uses an experimental prototype weighting. Its percentages have not been clinically validated. "
+        "Individual screening outputs remain available and are not modified by this summary."
     )
 
     response = {
@@ -492,6 +494,8 @@ async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
         "composite_score": composite_score,
         "composite_percentage": f"{composite_score}%",
         "highest_weight_test": "Lung Audio & Stethoscope Breath Sound",
+        "composite_method": "experimental_heuristic",
+        "clinical_validation": "not_validated",
         "weight_breakdown": weight_breakdown,
         "clinical_evidence_rationale": clinical_evidence_rationale,
         "copd_signals": copd_signals,
@@ -504,5 +508,3 @@ async def predict_respiratory_composite(req: RespiratoryCompositeRequest):
     }
     response["data"] = {**response}
     return response
-
-

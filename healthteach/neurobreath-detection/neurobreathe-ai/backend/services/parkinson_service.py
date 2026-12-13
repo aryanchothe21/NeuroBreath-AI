@@ -10,6 +10,7 @@ import numpy as np
 import librosa
 import soundfile as sf
 from backend.models_loader import models
+from backend.services.explainability import get_global_feature_importance
 
 # Clinical reference normal thresholds for voice biomarkers
 FEATURE_METADATA = {
@@ -365,6 +366,14 @@ def predict_single(features_dict: Dict[str, float]) -> Dict[str, Any]:
             "status": status
         })
 
+    selected_features = np.asarray(feature_order)[models.parkinson_selector.get_support()]
+    model_feature_importance = get_global_feature_importance(
+        models.parkinson_model,
+        selected_features
+    )
+    for item in model_feature_importance:
+        item["name"] = FEATURE_METADATA.get(item["feature"], {}).get("name", item["feature"])
+
     return {
         "status": pred,
         "diagnosis": "Parkinson's Disease" if pred == 1 else "Healthy Control",
@@ -374,7 +383,8 @@ def predict_single(features_dict: Dict[str, float]) -> Dict[str, Any]:
         "risk_level": risk_level,
         "risk_color": risk_color,
         "interpretation": interpretation,
-        "biomarker_analysis": biomarker_analysis
+        "biomarker_analysis": biomarker_analysis,
+        "model_feature_importance": model_feature_importance
     }
 
 def predict_batch_dataframe(df: pd.DataFrame) -> Dict[str, Any]:
@@ -511,25 +521,35 @@ def analyze_phonation_audio(file_path: str, filename_hint: str = "") -> Dict[str
     hop = 256
     frame_len = 1024
     rms = librosa.feature.rms(y=y, frame_length=frame_len, hop_length=hop)[0]
-    thresh = min(0.02, max(0.005, float(np.max(rms)) * 0.15))
+    peak_rms = float(np.max(rms))
+    if peak_rms < 0.002:
+        raise ValueError(
+            'No usable vocal input was detected. Please provide sustained "ah" audio from a file or microphone, then try again.'
+        )
+    thresh = min(0.02, max(0.0015, peak_rms * 0.15))
     voiced = (rms > thresh)
+    if not np.any(voiced):
+        raise ValueError(
+            'No sustained voice was detected. Please provide sustained "ah" audio from a file or microphone, then try again.'
+        )
 
-    voiced_frame_count = int(np.sum(voiced))
-    mpt_seconds = round(float(voiced_frame_count * hop / sr), 2)
+    voiced_edges = np.diff(np.concatenate(([False], voiced, [False])).astype(np.int8))
+    voiced_starts = np.flatnonzero(voiced_edges == 1)
+    voiced_ends = np.flatnonzero(voiced_edges == -1)
+    longest_voiced_run = int(np.max(voiced_ends - voiced_starts))
+    mpt_seconds = round(float(longest_voiced_run * hop / sr), 2)
 
-    # Clinical MPT categorization
+    # A sustained phonation of at least 15 seconds is the low-risk screening threshold.
     if mpt_seconds >= 15.0:
-        mpt_status = "Normal Phonation Capacity"
-        mpt_grade = "Normal"
-        mpt_note = f"Sustained phonation of {mpt_seconds}s exceeds the 15.0s clinical threshold for healthy respiratory-phonatory support."
-    elif mpt_seconds >= 10.0:
-        mpt_status = "Borderline Reduced Capacity"
-        mpt_grade = "Borderline"
-        mpt_note = f"Sustained phonation of {mpt_seconds}s is mildly depressed compared to standard norms (15-25s)."
+        mpt_status = "Low Risk"
+        mpt_grade = "Low Risk"
+        mpt_risk_color = "emerald"
+        mpt_note = f"Continuous 'ah' phonation lasted {mpt_seconds}s, meeting the 15-second low-risk screening threshold."
     else:
-        mpt_status = "Premature Phonation Collapse"
-        mpt_grade = "Impaired"
-        mpt_note = f"Sustained phonation was halted after {mpt_seconds}s (<10s). Premature phonation collapse is frequently observed in hypokinetic dysarthria due to glottal incompetence and respiratory muscle rigidity."
+        mpt_status = "High Risk"
+        mpt_grade = "High Risk"
+        mpt_risk_color = "red"
+        mpt_note = f"Continuous 'ah' phonation lasted {mpt_seconds}s, below the 15-second low-risk screening threshold."
 
     # 3. Fundamental Frequency (Fo, Fhi, Flo) via YIN
     f0 = librosa.yin(y, fmin=65, fmax=500, sr=sr, frame_length=2048, hop_length=hop)
@@ -650,6 +670,8 @@ def analyze_phonation_audio(file_path: str, filename_hint: str = "") -> Dict[str
         "total_recording_seconds": round(total_duration, 2),
         "status": mpt_status,
         "grade": mpt_grade,
+        "risk_level": mpt_status,
+        "risk_color": mpt_risk_color,
         "clinical_note": mpt_note,
         "pitch_contour": pitch_contour,
         "mean_pitch_hz": round(mean_fo, 1)

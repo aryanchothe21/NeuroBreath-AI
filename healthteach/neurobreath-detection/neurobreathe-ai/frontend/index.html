@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" class="h-full bg-slate-950 text-slate-100">
+<html lang="en" class="h-full">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NeuroBreathe — Clinical Screening Platform</title>
+  <title>NeuroBreath-AI | Health screening</title>
   
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -33,60 +33,52 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
   <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/theme.css?v=2">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 </head>
-<body class="min-h-full flex flex-col bg-slate-950 text-slate-100 antialiased selection:bg-teal-900/50">
+<body class="min-h-full flex flex-col antialiased">
 
   <!-- Clinical Header Bar -->
   <header class="border-b border-slate-800 bg-slate-900 sticky top-0 z-50">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between">
-      <div class="flex items-center space-x-3 cursor-pointer" onclick="switchTab('dashboard')">
+      <button type="button" class="flex items-center gap-3 cursor-pointer border-0 bg-transparent p-0 text-left" onclick="switchTab('dashboard')" aria-label="Go to overview">
         <div class="h-8 w-8 rounded bg-slate-800 border border-slate-700 flex items-center justify-center text-teal-400">
           <i data-lucide="activity" class="h-4 w-4"></i>
         </div>
         <div>
-          <span class="text-base font-semibold text-slate-100 tracking-tight">NeuroBreathe</span>
-          <span class="text-xs text-slate-400 ml-1 font-normal">Clinical Screening Platform</span>
+          <span class="text-base font-semibold text-slate-100 tracking-tight">NeuroBreath-AI</span>
+          <span class="text-xs text-slate-400 ml-1 font-normal">Health screening</span>
         </div>
-      </div>
+      </button>
 
       <!-- Navigation Tabs -->
-      <nav class="hidden lg:flex items-center space-x-1.5 overflow-x-auto">
+      <nav aria-label="Main navigation" class="hidden lg:flex items-center space-x-1.5 overflow-x-auto">
         <button onclick="switchTab('dashboard')" id="nav-dashboard" class="tab-btn px-3 py-1.5 rounded text-xs active flex items-center gap-1.5 font-medium">
           <i data-lucide="layout-grid" class="h-3.5 w-3.5"></i>
           <span>Overview</span>
         </button>
         <button onclick="switchTab('parkinson')" id="nav-parkinson" class="tab-btn px-3 py-1.5 rounded text-xs flex items-center gap-1.5 font-medium">
           <i data-lucide="brain" class="h-3.5 w-3.5 text-amber-400"></i>
-          <span>Parkinson's Center</span>
+          <span>Voice & movement</span>
         </button>
         <button onclick="switchTab('respiratory')" id="nav-respiratory" class="tab-btn px-3 py-1.5 rounded text-xs flex items-center gap-1.5 font-medium">
           <i data-lucide="wind" class="h-3.5 w-3.5 text-teal-400"></i>
-          <span>Respiratory Center</span>
+          <span>Breathing</span>
         </button>
         <button onclick="switchTab('batch')" id="nav-batch" class="tab-btn px-3 py-1.5 rounded text-xs flex items-center gap-1.5 font-medium">
           <i data-lucide="file-spreadsheet" class="h-3.5 w-3.5"></i>
-          <span>Cohort Batch</span>
+          <span>Batch screening</span>
         </button>
         <button onclick="switchTab('history')" id="nav-history" class="tab-btn px-3 py-1.5 rounded text-xs flex items-center gap-1.5 font-medium">
           <i data-lucide="history" class="h-3.5 w-3.5 text-sky-400"></i>
-          <span>Diagnostic History</span>
-        </button>
-        <button onclick="switchTab('models-info')" id="nav-models-info" class="tab-btn px-3 py-1.5 rounded text-xs flex items-center gap-1.5 font-medium">
-          <i data-lucide="cpu" class="h-3.5 w-3.5"></i>
-          <span>Model Specs</span>
+          <span>History</span>
         </button>
       </nav>
 
       <!-- System Status & Clinician Auth Area -->
       <div class="flex items-center space-x-3">
-        <div id="system-status-badge" class="flex items-center gap-2 px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-slate-300 text-xs">
-          <span class="h-1.5 w-1.5 rounded-full bg-slate-400"></span>
-          <span id="status-text">Checking status</span>
-        </div>
-
         <!-- Auth State Pill / Button -->
         <div id="auth-header-container" class="relative">
           <!-- Unauthenticated State: Sign In Button -->
@@ -148,116 +140,92 @@
     <!-- ================================================================= -->
     <!-- TAB 1: OVERVIEW -->
     <!-- ================================================================= -->
-    <section id="tab-dashboard" class="space-y-6">
-      <!-- Institutional Status Header -->
-      <div class="clinical-card rounded-2xl p-6 sm:p-8 border border-slate-800/90 bg-slate-900/80 shadow-md">
-        <div class="max-w-3xl">
-          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-950/70 border border-teal-800/60 text-teal-400 text-xs font-semibold mb-3.5">
-            <i data-lucide="shield-check" class="h-3.5 w-3.5 text-teal-400"></i>
-            Dual-Center Clinical Screening Platform Active
-          </div>
-          <h1 class="text-2xl sm:text-3xl font-bold text-slate-100 tracking-tight leading-snug">
-            Comprehensive Clinical Screening for Respiratory & Neurological Health
-          </h1>
-          <p class="mt-3 text-slate-300 text-sm sm:text-base leading-relaxed">
-            Welcome to NeuroBreathe. The platform is organized into two dedicated, single-page diagnostic centers: the <strong class="text-slate-100 font-semibold">Parkinson's Assessment Center</strong> (voice stability, hand steadiness spiral drawing, and 22 motor biomarkers) and the <strong class="text-slate-100 font-semibold">Respiratory Health Center</strong> (stethoscope lung sounds, virtual dynamic acoustic spirometry FEV1/FVC, and optical vitals). Each center provides clear step-by-step guides, plain-language results for non-technical users, personalized daily care tips, and 1-click downloadable Doctor Reports.
-          </p>
-          <div class="mt-6 flex flex-wrap gap-3">
-            <button onclick="switchTab('parkinson')" class="px-5 py-2.5 rounded-xl bg-amber-700 hover:bg-amber-600 text-white text-xs sm:text-sm font-medium border border-amber-600 transition-colors flex items-center gap-2 shadow-sm">
-              <i data-lucide="brain" class="h-4 w-4"></i>
-              <span>Enter Parkinson's Center</span>
-            </button>
-            <button onclick="switchTab('respiratory')" class="px-5 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs sm:text-sm font-medium border border-teal-600 transition-colors flex items-center gap-2 shadow-sm">
-              <i data-lucide="wind" class="h-4 w-4"></i>
-              <span>Enter Respiratory Center</span>
-            </button>
-            <button onclick="switchTab('batch')" class="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs sm:text-sm font-medium border border-slate-700 transition-colors flex items-center gap-2">
-              <i data-lucide="file-spreadsheet" class="h-4 w-4"></i>
-              <span>Cohort Batch Screening</span>
-            </button>
-          </div>
+    <section id="tab-dashboard" class="space-y-6 home-dashboard">
+      <div class="home-hero">
+        <div class="home-hero-copy">
+          <span class="home-eyebrow"><i data-lucide="activity" aria-hidden="true"></i> NeuroBreath screening</span>
+          <h1>Breathing, voice and movement checks</h1>
+          <p>Choose a breathing, voice or movement assessment. Review results with a healthcare professional; these checks do not provide a diagnosis.</p>
+          <button onclick="switchTab('respiratory')" class="home-primary-action">
+            <span>Start Screening</span>
+            <i data-lucide="arrow-right" aria-hidden="true"></i>
+          </button>
+          <p class="home-supporting-note"><i data-lucide="clock-3" aria-hidden="true"></i> Choose an assessment to see what you’ll need before you begin.</p>
+        </div>
+        <div class="home-illustration" aria-hidden="true">
+          <svg viewBox="0 0 360 280" role="presentation">
+            <path class="illustration-outline" d="M177 52v76m0-39c-17-18-33-28-48-19-22 13-40 72-37 112 2 28 17 43 42 38 20-4 34-21 43-42m0-89c17-18 33-28 48-19 22 13 40 72 37 112-2 28-17 43-42 38-20-4-34-21-43-42"/>
+            <path class="illustration-detail" d="M177 125c-15-7-28-5-39 4-15 13-22 36-23 60m62-64c15-7 28-5 39 4 15 13 22 36 23 60m-62-100v65m-39 1c13 5 22 16 27 31m50-31c-13 5-22 16-27 31"/>
+            <path class="illustration-pulse" d="M73 151h45l13-23 20 50 19-34 15 17h102"/>
+            <circle class="illustration-node" cx="177" cy="52" r="5"/>
+          </svg>
+          <span>Breathing, voice and movement</span>
         </div>
       </div>
 
-      <!-- Two Flagship Diagnostic Centers -->
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <!-- Module 1: Parkinson's Disease Center -->
-        <div class="clinical-card rounded-2xl p-6 border border-amber-900/50 hover:border-amber-600/60 bg-gradient-to-b from-amber-950/20 to-slate-900/80 transition-all shadow-sm flex flex-col justify-between">
-          <div class="space-y-3.5">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
-                <i data-lucide="brain" class="h-4 w-4"></i>
-                Module 1: Neurological Suite
-              </span>
-              <span class="text-xs px-2.5 py-0.5 rounded-full bg-amber-950/80 border border-amber-800/60 text-amber-300 font-medium">XGBoost Ensemble</span>
-            </div>
-            <h2 class="text-lg font-bold text-slate-100">
-              Parkinson's Assessment Center
-            </h2>
-            <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Consolidates all neurological and motor tests into one single page. Evaluates sustained vocal phonation stamina (Maximum Phonation Time) and cycle-to-cycle frequency perturbations, paired with digital Archimedes spiral drawing for hand steadiness, drawing smoothness (jerk), and 4-7 Hz action tremors.
-            </p>
-            <div class="pt-2 text-xs sm:text-sm text-slate-300 space-y-2">
-              <div class="flex items-center gap-2">
-                <span class="h-2 w-2 rounded-full bg-amber-400"></span>
-                <span><strong>Test 1:</strong> Voice Phonation & Stamina (MPT sustained "aaah" audio)</span>
-              </div>
-              <div class="flex items-center gap-2">
-                <span class="h-2 w-2 rounded-full bg-amber-400"></span>
-                <span><strong>Test 2:</strong> Digital Archimedes Spiral (Hand steadiness & tremor)</span>
-              </div>
-              <div class="flex items-center gap-2">
-                <span class="h-2 w-2 rounded-full bg-amber-400"></span>
-                <span><strong>Output:</strong> Unified Composite Diagnosis, Care Tips & Doctor Report</span>
-              </div>
-            </div>
-          </div>
-          <button onclick="switchTab('parkinson')" class="mt-6 w-full py-2.5 px-4 rounded-xl bg-amber-700 hover:bg-amber-600 text-white text-xs sm:text-sm font-semibold border border-amber-600 transition-colors flex items-center justify-center gap-2 shadow-sm">
-            <span>Open Parkinson's Center</span>
-            <i data-lucide="arrow-right" class="h-4 w-4"></i>
-          </button>
+      <div class="home-section-heading">
+        <div>
+          <p class="home-section-kicker">Choose where to begin</p>
+          <h2>Available assessments</h2>
         </div>
+      </div>
 
-        <!-- Module 2: Respiratory Health Center -->
-        <div class="clinical-card rounded-2xl p-6 border border-teal-900/50 hover:border-teal-600/60 bg-gradient-to-b from-teal-950/20 to-slate-900/80 transition-all shadow-sm flex flex-col justify-between">
-          <div class="space-y-3.5">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-bold text-teal-400 uppercase tracking-wider flex items-center gap-1.5">
-                <i data-lucide="wind" class="h-4 w-4"></i>
-                Module 2: Pulmonary Suite
-              </span>
-              <span class="text-xs px-2.5 py-0.5 rounded-full bg-teal-950/80 border border-teal-800/60 text-teal-300 font-medium">LightGBM AI</span>
-            </div>
-            <h2 class="text-lg font-bold text-slate-100">
-              Respiratory Health Center
-            </h2>
-            <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">
-              Consolidates all pulmonary tests into one single page. Analyzes electronic stethoscope auscultations for COPD wheezes and crackles, dynamic acoustic spirometry for FEV1, FVC, and Flow-Volume loop curves from forced exhalations, and contactless optical webcam vitals.
-            </p>
-            <div class="pt-2 text-xs sm:text-sm text-slate-300 space-y-2">
-              <div class="flex items-center gap-2">
-                <span class="h-2 w-2 rounded-full bg-teal-400"></span>
-                <span><strong>Test 1:</strong> Lung Sound Auscultation (60-feature COPD acoustic AI)</span>
-              </div>
-              <div class="flex items-center gap-2">
-                <span class="h-2 w-2 rounded-full bg-teal-400"></span>
-                <span><strong>Test 2:</strong> Virtual Dynamic Spirometry (FEV1 / FVC Candle Blow)</span>
-              </div>
-              <div class="flex items-center gap-2">
-                <span class="h-2 w-2 rounded-full bg-teal-400"></span>
-                <span><strong>Test 3:</strong> Optical Webcam Vitals (Heart rate, Breathing rate, RSA)</span>
-              </div>
-              <div class="flex items-center gap-2">
-                <span class="h-2 w-2 rounded-full bg-teal-400"></span>
-                <span><strong>Output:</strong> Unified Composite Diagnosis, Care Tips & Doctor Report</span>
-              </div>
-            </div>
+      <div class="assessment-grid">
+        <article class="assessment-card">
+          <span class="assessment-icon"><i data-lucide="wind" aria-hidden="true"></i></span>
+          <div class="assessment-card-content">
+            <p class="assessment-category">Respiratory</p>
+            <h3>Lung sound screening</h3>
+            <p>Record breathing sounds, upload an audio file or try an available sample.</p>
+            <button onclick="switchTab('respiratory')" class="assessment-action">Open respiratory screening <i data-lucide="arrow-right" aria-hidden="true"></i></button>
           </div>
-          <button onclick="switchTab('respiratory')" class="mt-6 w-full py-2.5 px-4 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs sm:text-sm font-semibold border border-teal-600 transition-colors flex items-center justify-center gap-2 shadow-sm">
-            <span>Open Respiratory Center</span>
-            <i data-lucide="arrow-right" class="h-4 w-4"></i>
-          </button>
-        </div>
+        </article>
+
+        <article class="assessment-card">
+          <span class="assessment-icon"><i data-lucide="brain" aria-hidden="true"></i></span>
+          <div class="assessment-card-content">
+            <p class="assessment-category">Neurological</p>
+            <h3>Parkinson’s screening</h3>
+            <p>Try a voice recording or guided spiral drawing and review the screening results.</p>
+            <button onclick="switchTab('parkinson')" class="assessment-action">Open Parkinson’s screening <i data-lucide="arrow-right" aria-hidden="true"></i></button>
+          </div>
+        </article>
+
+        <article class="assessment-card">
+          <span class="assessment-icon"><i data-lucide="activity" aria-hidden="true"></i></span>
+          <div class="assessment-card-content">
+            <p class="assessment-category">Dyspnea / breathing</p>
+            <h3>Forced-exhalation analysis</h3>
+            <p>For breathlessness concerns, the existing virtual spirometry tool analyzes recorded exhalation audio; it is not a symptom questionnaire.</p>
+            <button onclick="switchTab('spirometry')" class="assessment-action">Open spirometry assessment <i data-lucide="arrow-right" aria-hidden="true"></i></button>
+          </div>
+        </article>
+
+        <article class="assessment-card assessment-card-unavailable">
+          <span class="assessment-icon"><i data-lucide="timer" aria-hidden="true"></i></span>
+          <div class="assessment-card-content">
+            <p class="assessment-category">Reaction assessment</p>
+            <h3>Reaction time</h3>
+            <p>A reaction-time assessment is not available in this version of the application.</p>
+            <span class="assessment-unavailable"><i data-lucide="info" aria-hidden="true"></i> Not currently available</span>
+          </div>
+        </article>
+      </div>
+
+      <div class="home-lower-grid">
+        <section class="how-it-works" aria-labelledby="how-it-works-heading">
+          <p class="home-section-kicker">A simple, guided process</p>
+          <h2 id="how-it-works-heading">How it works</h2>
+          <ol class="how-steps">
+            <li><span>01</span><div><h3>Choose an assessment</h3><p>Review the instructions and required recording or equipment.</p></div></li>
+            <li><span>02</span><div><h3>Complete the assessment</h3><p>Follow the on-screen steps. Your input is sent to the relevant screening service.</p></div></li>
+            <li><span>03</span><div><h3>Review the result</h3><p>Read the screening summary and discuss any concerns with a healthcare professional.</p></div></li>
+          </ol>
+        </section>
+        <aside class="screening-disclaimer">
+          <i data-lucide="circle-alert" aria-hidden="true"></i>
+          <div><h2>For screening, not diagnosis</h2><p>Results are preliminary and do not replace a clinician’s evaluation. If you have health concerns, consult a healthcare professional.</p></div>
+        </aside>
       </div>
     </section>
 
@@ -270,11 +238,11 @@
         <div>
           <div class="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-teal-950/80 border border-teal-800 text-teal-400 text-xs font-semibold mb-1">
             <i data-lucide="wind" class="h-3.5 w-3.5"></i>
-            Respiratory Health Center
+            Breathing assessments
           </div>
-          <h2 class="text-xl font-bold text-slate-100">Complete Pulmonary Diagnostic Suite</h2>
+          <h2 class="text-xl font-bold text-slate-100">Breathing assessments</h2>
           <p class="text-xs text-slate-400 mt-0.5">
-            Conduct all respiratory tests on a single page: Stethoscope Lung Sounds, Virtual Dynamic Spirometry (FEV1/FVC), and Contactless Vitals.
+            Choose a lung sound, exhalation or camera-based assessment.
           </p>
         </div>
         <div class="flex items-center gap-2.5">
@@ -292,16 +260,16 @@
       <!-- Test Navigation Filter Bar -->
       <div class="flex items-center gap-2 p-1.5 rounded-lg bg-slate-900 border border-slate-800 overflow-x-auto text-xs">
         <button onclick="filterRespStation('all')" id="pill-resp-all" class="px-3 py-1 rounded font-medium transition-colors bg-slate-800 text-teal-300">
-          All 3 Tests Overview
+          All breathing assessments
         </button>
         <button onclick="filterRespStation('auscultation')" id="pill-resp-ausc" class="px-3 py-1 rounded font-medium text-slate-400 hover:text-slate-200 transition-colors">
-          1. Lung Stethoscope Sounds
+          1. Lung sounds
         </button>
         <button onclick="filterRespStation('spirometry')" id="pill-resp-spiro" class="px-3 py-1 rounded font-medium text-slate-400 hover:text-slate-200 transition-colors">
-          2. Virtual Dynamic Spirometry (FEV1/FVC)
+          2. Forced exhalation
         </button>
         <button onclick="filterRespStation('rppg')" id="pill-resp-rppg" class="px-3 py-1 rounded font-medium text-slate-400 hover:text-slate-200 transition-colors">
-          3. Optical Webcam Vitals (RSA)
+          3. Camera-based vitals
         </button>
       </div>
 
@@ -311,16 +279,16 @@
       <div id="station-resp-auscultation" class="space-y-4">
         <!-- Step-by-Step Test Guide -->
         <div class="guide-card p-4 rounded-xl">
-          <div class="flex items-center justify-between cursor-pointer" onclick="toggleGuide('guide-resp-ausc')">
+          <button type="button" class="guide-toggle flex items-center justify-between" onclick="toggleGuide('guide-resp-ausc')" aria-controls="guide-resp-ausc" aria-expanded="true">
             <div class="flex items-center gap-2.5">
               <span class="step-badge">1</span>
               <div>
-                <h3 class="text-xs sm:text-sm font-bold text-slate-200 uppercase tracking-wider">How to Conduct Test 1: Lung Sound Auscultation</h3>
-                <p class="text-xs text-slate-400">Step-by-step instructions for electronic stethoscope recording, file upload, or clinical hospital playback</p>
+                <h3 class="text-xs sm:text-sm font-bold text-slate-200 uppercase tracking-wider">Lung sound recording guide</h3>
+                <p class="text-xs text-slate-400">How to record or upload a breathing sample</p>
               </div>
             </div>
             <i data-lucide="chevron-down" id="guide-resp-ausc-icon" class="h-4 w-4 text-slate-400 transition-transform"></i>
-          </div>
+          </button>
           <div id="guide-resp-ausc" class="mt-3.5 pt-3.5 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-xs sm:text-sm text-slate-300">
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
               <strong class="text-teal-400 block mb-1 font-semibold">Step 1: Get in Position</strong>
@@ -332,7 +300,7 @@
             </div>
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
               <strong class="text-teal-400 block mb-1 font-semibold">Step 3: Record, Upload or Test Sample</strong>
-              Click "Record lung sound" for 8-10 seconds, drop a prerecorded audio file, or click one of the verified authentic ICBHI hospital cases.
+              Allow microphone access and record 8-10 seconds of steady breathing. If playback is faint, adjust the microphone position and record again, or upload a recording.
             </div>
           </div>
         </div>
@@ -353,8 +321,12 @@
 
               <div class="w-full h-24 oscilloscope-box rounded-xl relative flex items-center justify-center overflow-hidden border border-slate-800">
                 <canvas id="resp-audio-canvas" class="w-full h-full"></canvas>
+                <div id="resp-wave-status" class="hidden absolute top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-mono font-medium bg-teal-950/80 text-teal-300 border border-teal-800/80 flex items-center gap-1.5 pointer-events-none">
+                  <span class="h-1.5 w-1.5 rounded-full bg-teal-400 animate-ping"></span>
+                  <span id="resp-wave-status-text">Generating waves</span>
+                </div>
                 <div id="resp-mic-idle-msg" class="absolute text-slate-400 text-xs text-center px-4 pointer-events-none">
-                  Microphone standby. Press "Record lung sound" to capture respiratory auscultation.
+                  Microphone standby. Press "Record lung sound" or provide audio to generate waves.
                 </div>
               </div>
 
@@ -363,12 +335,25 @@
                   <span class="h-2 w-2 rounded-full bg-red-500 animate-pulse"></span>
                   <span id="btn-resp-record-label">Record lung sound</span>
                 </button>
+                <label for="resp-microphone-device" class="flex items-center gap-2 text-xs text-slate-400">
+                  Microphone
+                  <select id="resp-microphone-device" class="microphone-device-select max-w-48 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-teal-500" onchange="selectMicrophone(this.value)">
+                    <option value="">System default microphone</option>
+                  </select>
+                </label>
+                <label class="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                  <input type="checkbox" class="microphone-noise-reduction" checked onchange="setMicrophoneNoiseSuppression(this.checked)">
+                  Noise reduction
+                </label>
                 <audio id="resp-recorded-playback" controls class="hidden h-8 max-w-[200px]"></audio>
                 <button id="btn-analyze-resp-recorded" onclick="analyzeRecordedRespAudio()" class="hidden px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs sm:text-sm font-semibold border border-teal-600 transition-colors shadow-sm flex items-center gap-1.5">
                   <i data-lucide="activity" class="h-3.5 w-3.5"></i>
                   <span>Analyze lung sound</span>
                 </button>
               </div>
+              <p class="text-[11px] text-slate-500">Allow microphone permission to reveal available inputs. The selected microphone is shared by all three audio assessments.</p>
+              <p class="text-[11px] text-slate-500">Browser noise reduction is requested when enabled; support varies by device and it can alter breath sounds. Uploaded audio is not processed by this setting.</p>
+              <p id="resp-recording-feedback" class="recording-feedback hidden" role="status" aria-live="polite"></p>
             </div>
 
             <!-- Audio File Upload (WAV, MP3, FLAC, OGG) -->
@@ -487,14 +472,53 @@
                 </div>
 
                 <div id="resp-result-details" class="hidden space-y-4">
+                  <!-- No breath audio alert -->
+                  <div id="resp-nobreath-alert" class="hidden p-4 rounded-xl border border-amber-800/80 bg-amber-950/30 space-y-3">
+                    <div class="flex items-center justify-between">
+                      <div class="flex items-center gap-2">
+                        <i data-lucide="alert-triangle" class="h-5 w-5 text-amber-400 shrink-0"></i>
+                        <span class="text-xs sm:text-sm font-bold text-amber-200">No Breath Audio Detected</span>
+                      </div>
+                      <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-900/80 text-amber-200 border border-amber-700">Action Required</span>
+                    </div>
+                    <p id="resp-nobreath-summary" class="text-xs text-amber-300/90 leading-relaxed">
+                      No breathing sounds were detected in this recording. Check the microphone position and try recording again.
+                    </p>
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                      <div class="p-2.5 rounded-lg bg-slate-950/70 border border-amber-900/40">
+                        <span class="text-slate-400 block">Respiratory Cycles</span>
+                        <span id="xai-breath-cycles" class="text-red-400 font-semibold block mt-0.5">❌ Not Detected</span>
+                        <span class="text-[10px] text-slate-500">0 breath phases found</span>
+                      </div>
+                      <div class="p-2.5 rounded-lg bg-slate-950/70 border border-amber-900/40">
+                        <span class="text-slate-400 block">Breath Band (80-1200Hz)</span>
+                        <span id="xai-breath-band" class="text-amber-400 font-semibold block mt-0.5">⚠️ Insufficient</span>
+                        <span class="text-[10px] text-slate-500">Energy in noise floor</span>
+                      </div>
+                      <div class="p-2.5 rounded-lg bg-slate-950/70 border border-amber-900/40">
+                        <span class="text-slate-400 block">Airflow Dynamics</span>
+                        <span id="xai-breath-airflow" class="text-slate-300 font-semibold block mt-0.5">Non-respiratory</span>
+                        <span class="text-[10px] text-slate-500">Static / ambient room</span>
+                      </div>
+                    </div>
+                    <div class="pt-2 border-t border-amber-900/50 flex flex-wrap items-center justify-between gap-3">
+                      <span class="text-xs text-slate-300">Please provide authentic breath audio through your microphone:</span>
+                      <button type="button" onclick="promptMicrophoneForBreath()" class="px-3.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-sm">
+                        <i data-lucide="mic" class="h-3.5 w-3.5"></i>
+                        <span>Record breath sound through mic</span>
+                      </button>
+                    </div>
+                  </div>
+
                   <div id="resp-diagnosis-banner" class="p-4 rounded-xl border border-slate-700/80 bg-slate-900/80 shadow-sm">
                     <div class="flex items-center justify-between">
-                      <span class="text-xs font-medium text-slate-400">Primary Classification</span>
+                      <span id="parkinson-classification-label" class="text-xs font-medium text-slate-400">Voice Model Classification</span>
                       <span id="resp-risk-badge" class="px-2.5 py-0.5 rounded-full text-xs font-semibold"></span>
                     </div>
                     <h4 id="resp-diagnosis-text" class="text-lg sm:text-xl font-bold text-slate-100 mt-1.5 tracking-tight"></h4>
                     <p id="resp-confidence-text" class="text-xs text-slate-300 mt-1 font-mono"></p>
                   </div>
+                  <p class="screening-result-note">This is a preliminary screening result, not a medical diagnosis. Please discuss concerns with a qualified healthcare professional.</p>
 
                   <div class="space-y-2">
                     <div class="flex justify-between text-xs sm:text-sm font-medium">
@@ -543,6 +567,11 @@
                     <span class="font-semibold text-teal-400 block">Plain-Language Summary:</span>
                     <span id="resp-interpretation-text" class="leading-relaxed"></span>
                   </div>
+                  <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <p class="text-xs font-semibold text-slate-200 mb-1">Model-wide audio factors</p>
+                    <p class="text-[11px] text-slate-400 mb-2">Shows which audio features influence this model overall. These are not a patient-specific explanation or proof of cause.</p>
+                    <ol id="resp-model-feature-importance" class="space-y-1 text-xs text-slate-300"></ol>
+                  </div>
 
                   <!-- Waveform Preview -->
                   <div>
@@ -564,7 +593,7 @@
       <div id="station-resp-spirometry" class="space-y-4 pt-4 border-t border-slate-800">
         <!-- Step-by-Step Test Guide -->
         <div class="guide-card p-4 rounded-xl">
-          <div class="flex items-center justify-between cursor-pointer" onclick="toggleGuide('guide-resp-spiro')">
+          <button type="button" class="guide-toggle flex items-center justify-between" onclick="toggleGuide('guide-resp-spiro')" aria-controls="guide-resp-spiro" aria-expanded="true">
             <div class="flex items-center gap-2.5">
               <span class="step-badge">2</span>
               <div>
@@ -573,7 +602,7 @@
               </div>
             </div>
             <i data-lucide="chevron-down" id="guide-resp-spiro-icon" class="h-4 w-4 text-slate-400 transition-transform"></i>
-          </div>
+          </button>
           <div id="guide-resp-spiro" class="mt-3.5 pt-3.5 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-4 gap-3.5 text-xs sm:text-sm text-slate-300">
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
               <strong class="text-teal-400 block mb-1 font-semibold">Step 1: Full Inhalation</strong>
@@ -584,8 +613,8 @@
               Hold your microphone about 10–15 cm (4–6 inches) away from your lips, facing straight toward you.
             </div>
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
-              <strong class="text-teal-400 block mb-1 font-semibold">Step 3: Blast Out Like Candles</strong>
-              Press "Record Candle Blow" and BLAST out all air as hard, fast, and completely as you can for 4 full seconds.
+              <strong class="text-teal-400 block mb-1 font-semibold">Step 3: Record the Exhalation</strong>
+              Start recording, take a deep breath, then blow firmly toward the microphone for about 3–4 seconds. Stop recording when you finish.
             </div>
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
               <strong class="text-teal-400 block mb-1 font-semibold">Step 4: Or 1-Click Preset</strong>
@@ -611,7 +640,7 @@
               <div class="w-full h-24 oscilloscope-box rounded-xl relative flex items-center justify-center overflow-hidden border border-slate-800">
                 <canvas id="spiro-audio-canvas" class="w-full h-full"></canvas>
                 <div id="spiro-mic-idle-msg" class="absolute text-slate-400 text-xs text-center px-4 pointer-events-none">
-                  Microphone standby. Click "Record Candle Blow" and blow forcefully.
+                  Microphone standby. Start recording, take a deep breath, then blow steadily toward the microphone.
                 </div>
               </div>
 
@@ -619,14 +648,27 @@
               <div class="flex flex-wrap items-center gap-3 pt-1">
                 <button id="btn-spiro-record-toggle" onclick="toggleSpiroRecording()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-200 text-xs sm:text-sm font-medium border border-slate-700 transition-colors flex items-center gap-2 shadow-sm">
                   <span class="h-2 w-2 rounded-full bg-red-500 animate-pulse"></span>
-                  <span id="btn-spiro-record-label">Record Candle Blow (4s)</span>
+                  <span id="btn-spiro-record-label">Record Candle Blow (up to 8s)</span>
                 </button>
+                <label for="spiro-microphone-device" class="flex items-center gap-2 text-xs text-slate-400">
+                  Microphone
+                  <select id="spiro-microphone-device" class="microphone-device-select max-w-48 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-teal-500" onchange="selectMicrophone(this.value)">
+                    <option value="">System default microphone</option>
+                  </select>
+                </label>
+                <label class="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                  <input type="checkbox" class="microphone-noise-reduction" checked onchange="setMicrophoneNoiseSuppression(this.checked)">
+                  Noise reduction
+                </label>
                 <audio id="spiro-recorded-playback" controls class="hidden h-8 max-w-[180px]"></audio>
                 <button id="btn-analyze-spiro-recorded" onclick="analyzeRecordedSpiroAudio()" class="hidden px-4 py-2 rounded-xl bg-teal-700 hover:bg-teal-600 text-white text-xs sm:text-sm font-semibold border border-teal-600 transition-colors shadow-sm flex items-center gap-1.5">
                   <i data-lucide="activity" class="h-3.5 w-3.5"></i>
                   <span>Analyze Spirometry</span>
                 </button>
               </div>
+              <p class="text-[11px] text-slate-500">Allow microphone permission to reveal available inputs. The selected microphone is shared by all three audio assessments.</p>
+              <p class="text-[11px] text-slate-500">Browser noise reduction is requested when enabled; support varies by device and it can alter breath sounds. Uploaded audio is not processed by this setting.</p>
+              <p id="spiro-recording-feedback" class="recording-feedback hidden" role="status" aria-live="polite"></p>
 
               <!-- 1-Click Standardized Clinical Presets -->
               <div class="pt-3 border-t border-slate-800/80 space-y-2">
@@ -706,6 +748,9 @@
                   </div>
                   <div class="w-full h-44">
                     <canvas id="spiro-chart"></canvas>
+                    <p id="spiro-chart-unavailable" class="hidden text-xs text-slate-500 text-center pt-12">
+                      Flow curve could not be displayed. The measured results remain available above.
+                    </p>
                   </div>
                   <div class="flex items-center justify-center gap-4 text-xs text-slate-400 pt-1">
                     <span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full bg-teal-400"></span> Your Exhalation Curve</span>
@@ -724,7 +769,7 @@
       <div id="station-resp-rppg" class="space-y-4 pt-4 border-t border-slate-800">
         <!-- Step-by-Step Test Guide -->
         <div class="guide-card p-4 rounded-xl">
-          <div class="flex items-center justify-between cursor-pointer" onclick="toggleGuide('guide-resp-rppg')">
+          <button type="button" class="guide-toggle flex items-center justify-between" onclick="toggleGuide('guide-resp-rppg')" aria-controls="guide-resp-rppg" aria-expanded="true">
             <div class="flex items-center gap-2.5">
               <span class="step-badge">3</span>
               <div>
@@ -733,7 +778,7 @@
               </div>
             </div>
             <i data-lucide="chevron-down" id="guide-resp-rppg-icon" class="h-4 w-4 text-slate-400 transition-transform"></i>
-          </div>
+          </button>
           <div id="guide-resp-rppg" class="mt-3.5 pt-3.5 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-xs sm:text-sm text-slate-300">
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
               <strong class="text-sky-400 block mb-1 font-semibold">Step 1: Good Lighting</strong>
@@ -904,7 +949,7 @@
           </div>
         </div>
 
-        <!-- Evidence-Based Clinical Weightage Matrix (Early Detection Protocol) -->
+        <!-- Experimental weighted-summary panel -->
         <div id="resp-weightage-container" class="rounded-xl bg-slate-950/90 border border-teal-900/60 p-4 sm:p-5 space-y-3.5 shadow-inner">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-teal-950/80 pb-2.5">
             <div class="flex items-center gap-2">
@@ -912,7 +957,7 @@
               <span class="text-xs sm:text-sm font-bold text-slate-100 uppercase tracking-wide">Multi-Modal Weightage Stratification (Early Detection Protocol)</span>
             </div>
             <span class="text-[11px] text-teal-300 font-semibold bg-teal-950/90 border border-teal-800/80 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 self-start sm:self-auto">
-              <i data-lucide="award" class="h-3 w-3"></i> Real Doctors & GOLD 2024 Guidelines
+            <i data-lucide="info" class="h-3 w-3"></i> Experimental heuristic
             </span>
           </div>
 
@@ -920,7 +965,7 @@
           <div class="space-y-1.5">
             <div class="flex justify-between items-center text-xs font-semibold">
               <span class="text-slate-300">Station Weightage Allocation:</span>
-              <span id="resp-weighted-index-val" class="font-bold text-teal-300 text-sm">Weighted Risk Index: --</span>
+              <span id="resp-weighted-index-val" class="font-bold text-teal-300 text-sm">Experimental weighted summary: --</span>
             </div>
             <div id="resp-weight-distribution-bar" class="w-full h-3.5 bg-slate-800 rounded-full overflow-hidden flex border border-slate-700">
               <div class="h-full bg-teal-500 transition-all duration-500" style="width: 55%" title="Lung Audio & Breath Sounds (Highest): 55%"></div>
@@ -939,11 +984,11 @@
             <!-- Dynamically populated via app.js -->
           </div>
 
-          <!-- Clinical Rationale Footer -->
+          <!-- Experimental scoring note -->
           <div class="border-t border-slate-800/90 pt-2.5 flex items-start gap-2 text-[11px] text-slate-400 leading-relaxed">
             <i data-lucide="info" class="h-3.5 w-3.5 text-teal-400 shrink-0 mt-0.5"></i>
             <span id="resp-weight-rationale-note">
-              <strong>Clinical Rationale:</strong> Pulmonologists and GOLD guidelines recommend highest weightage for electronic stethoscope lung audio and breath sounds (55-65%) because adventitious wheezes and crackles provide immediate physical acoustic evidence of airway obstruction and bronchial wall vibration before irreversible lung parenchymal damage.
+              <strong>Experimental heuristic:</strong> Composite weights are not clinically validated and do not replace individual model results.
             </span>
           </div>
         </div>
@@ -1072,15 +1117,15 @@
             <i data-lucide="brain" class="h-3.5 w-3.5"></i>
             Parkinson's Assessment Center
           </div>
-          <h2 class="text-xl font-bold text-slate-100">Complete Neurological Screening Suite</h2>
+          <h2 class="text-xl font-bold text-slate-100">Voice and movement screening</h2>
           <p class="text-xs text-slate-400 mt-0.5">
-            Conduct all Parkinson's tests on a single page: Voice Phonation (MPT & 22 Biomarkers), Digital Archimedes Spiral Drawing, and Clinical Calibration.
+            Record a voice sample, try the guided spiral drawing, or review the clinician calibration controls.
           </p>
         </div>
         <div class="flex items-center gap-2.5">
           <a href="#park-care-tips" class="px-3 py-1.5 rounded bg-slate-850 hover:bg-slate-800 text-slate-300 text-xs border border-slate-750 transition-colors flex items-center gap-1.5">
-            <i data-lucide="sparkles" class="h-3.5 w-3.5 text-amber-400"></i>
-            <span>Tips to Take Care</span>
+            <i data-lucide="heart-pulse" class="h-3.5 w-3.5 text-amber-400"></i>
+            <span>Care tips</span>
           </a>
           <button onclick="openDoctorReport('parkinson')" class="px-3.5 py-1.5 rounded bg-amber-700 hover:bg-amber-600 text-white text-xs font-semibold border border-amber-600 transition-colors flex items-center gap-1.5 shadow-sm">
             <i data-lucide="file-text" class="h-3.5 w-3.5"></i>
@@ -1111,7 +1156,7 @@
       <div id="station-park-phonation" class="space-y-4">
         <!-- Step-by-Step Test Guide -->
         <div class="guide-card p-4 rounded-xl">
-          <div class="flex items-center justify-between cursor-pointer" onclick="toggleGuide('guide-park-phon')">
+          <button type="button" class="guide-toggle flex items-center justify-between" onclick="toggleGuide('guide-park-phon')" aria-controls="guide-park-phon" aria-expanded="true">
             <div class="flex items-center gap-2.5">
               <span class="step-badge" style="background-color: #78350f; color: #fde68a;">1</span>
               <div>
@@ -1120,7 +1165,7 @@
               </div>
             </div>
             <i data-lucide="chevron-down" id="guide-park-phon-icon" class="h-4 w-4 text-slate-400 transition-transform"></i>
-          </div>
+          </button>
           <div id="guide-park-phon" class="mt-3.5 pt-3.5 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-xs sm:text-sm text-slate-300">
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
               <strong class="text-amber-400 block mb-1 font-semibold">Step 1: Deep Inhale</strong>
@@ -1132,7 +1177,7 @@
             </div>
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
               <strong class="text-amber-400 block mb-1 font-semibold">Step 3: Instant Evaluation</strong>
-              Click "Analyze phonation test" or choose one of the preloaded clinical presets below to screen for vocal tremor.
+              Stop recording when you finish, listen to the playback, then choose "Analyze phonation test" to screen the voice sample.
             </div>
           </div>
         </div>
@@ -1164,12 +1209,25 @@
                   <span class="h-2 w-2 rounded-full bg-red-500 animate-pulse"></span>
                   <span id="btn-park-record-label">Record sustained phonation</span>
                 </button>
+                <label for="park-microphone-device" class="flex items-center gap-2 text-xs text-slate-400">
+                  Microphone
+                  <select id="park-microphone-device" class="microphone-device-select max-w-48 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-amber-500" onchange="selectMicrophone(this.value)">
+                    <option value="">System default microphone</option>
+                  </select>
+                </label>
+                <label class="inline-flex items-center gap-1.5 text-xs text-slate-500">
+                  <input type="checkbox" class="microphone-noise-reduction" checked onchange="setMicrophoneNoiseSuppression(this.checked)">
+                  Noise reduction
+                </label>
                 <audio id="park-recorded-playback" controls class="hidden h-8 max-w-[200px]"></audio>
                 <button id="btn-analyze-park-recorded" onclick="analyzeRecordedParkinsonAudio()" class="hidden px-4 py-2 rounded-xl bg-amber-700 hover:bg-amber-600 text-white text-xs sm:text-sm font-semibold border border-amber-600 transition-colors shadow-sm flex items-center gap-1.5">
                   <i data-lucide="activity" class="h-3.5 w-3.5"></i>
                   <span>Analyze phonation test</span>
                 </button>
               </div>
+              <p class="text-[11px] text-slate-500">Allow microphone permission to reveal available inputs. The selected microphone is shared by all three audio assessments.</p>
+              <p class="text-[11px] text-slate-500">Browser noise reduction is requested when enabled; support varies by device and it can alter voice features. Uploaded audio is not processed by this setting.</p>
+              <p id="park-recording-feedback" class="recording-feedback hidden" role="status" aria-live="polite"></p>
             </div>
 
             <!-- Clinical Preset Profiles (1-Click Test) -->
@@ -1231,11 +1289,12 @@
                     <h4 id="parkinson-diagnosis-text" class="text-lg sm:text-xl font-bold text-slate-100 mt-1.5 tracking-tight"></h4>
                     <p id="parkinson-confidence-text" class="text-xs text-slate-300 mt-1 font-mono"></p>
                   </div>
+                  <p class="screening-result-note">This is a preliminary screening result, not a medical diagnosis. Please discuss concerns with a qualified healthcare professional.</p>
 
                   <div class="space-y-2">
                     <div class="flex justify-between text-xs sm:text-sm font-medium">
-                      <span class="text-slate-300">Parkinson Probability: <span id="parkinson-pd-pct" class="font-mono text-slate-100">0%</span></span>
-                      <span class="text-slate-300">Healthy Control: <span id="parkinson-h-pct" class="font-mono text-slate-100">0%</span></span>
+                      <span class="text-slate-300">Voice model: Parkinson <span id="parkinson-pd-pct" class="font-mono text-slate-100">0%</span></span>
+                      <span class="text-slate-300">Voice model: healthy <span id="parkinson-h-pct" class="font-mono text-slate-100">0%</span></span>
                     </div>
                     <div class="h-2.5 w-full bg-slate-800 rounded-full overflow-hidden flex shadow-inner">
                       <div id="parkinson-bar-pd" class="h-full bg-red-500 transition-all duration-500" style="width: 50%"></div>
@@ -1246,8 +1305,8 @@
                   <!-- MPT Box -->
                   <div id="parkinson-mpt-box" class="p-4 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5">
                     <div class="flex items-center justify-between">
-                      <span class="text-xs sm:text-sm font-semibold text-slate-300">Vocal Stamina (Maximum Phonation Time):</span>
-                      <span id="mpt-val-status" class="text-xs font-mono font-medium text-slate-300"></span>
+                      <span class="text-xs sm:text-sm font-semibold text-slate-300">Sustained "ah" phonation check:</span>
+                      <span id="mpt-val-status" class="text-xs font-mono font-semibold"></span>
                     </div>
                     <div class="grid grid-cols-2 gap-2.5 text-xs">
                       <div class="metric-box p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 text-center">
@@ -1266,6 +1325,11 @@
                   <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 text-xs sm:text-sm text-slate-300 space-y-1">
                     <span class="font-semibold text-amber-400 block">Plain-Language Summary:</span>
                     <span id="parkinson-interpretation-text" class="leading-relaxed"></span>
+                  </div>
+                  <div class="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800">
+                    <p class="text-xs font-semibold text-slate-200 mb-1">Model-wide voice factors</p>
+                    <p class="text-[11px] text-slate-400 mb-2">Shows which voice features influence this model overall. These are not a patient-specific explanation or proof of cause.</p>
+                    <ol id="park-model-feature-importance" class="space-y-1 text-xs text-slate-300"></ol>
                   </div>
 
                   <!-- Biomarker Deviation Telemetry Table -->
@@ -1299,7 +1363,7 @@
       <div id="station-park-spiral" class="space-y-4 pt-4 border-t border-slate-800">
         <!-- Step-by-Step Test Guide -->
         <div class="guide-card p-4 rounded-xl">
-          <div class="flex items-center justify-between cursor-pointer" onclick="toggleGuide('guide-park-spiral')">
+          <button type="button" class="guide-toggle flex items-center justify-between" onclick="toggleGuide('guide-park-spiral')" aria-controls="guide-park-spiral" aria-expanded="true">
             <div class="flex items-center gap-2.5">
               <span class="step-badge" style="background-color: #78350f; color: #fde68a;">2</span>
               <div>
@@ -1308,7 +1372,7 @@
               </div>
             </div>
             <i data-lucide="chevron-down" id="guide-park-spiral-icon" class="h-4 w-4 text-slate-400 transition-transform"></i>
-          </div>
+          </button>
           <div id="guide-park-spiral" class="mt-3.5 pt-3.5 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-3 gap-3.5 text-xs sm:text-sm text-slate-300">
             <div class="p-3 rounded-xl bg-slate-950/60 border border-slate-800">
               <strong class="text-amber-400 block mb-1 font-semibold">Step 1: Start at Center Dot</strong>
@@ -1439,7 +1503,7 @@
       <!-- ============================================================= -->
       <div id="station-park-calibration" class="space-y-4 pt-4 border-t border-slate-800">
         <div class="guide-card p-4 rounded-xl">
-          <div class="flex items-center justify-between cursor-pointer" onclick="toggleGuide('guide-park-calib')">
+          <button type="button" class="guide-toggle flex items-center justify-between" onclick="toggleGuide('guide-park-calib')" aria-controls="guide-park-calib" aria-expanded="true">
             <div class="flex items-center gap-2.5">
               <span class="step-badge" style="background-color: #78350f; color: #fde68a;">3</span>
               <div>
@@ -1448,7 +1512,7 @@
               </div>
             </div>
             <i data-lucide="chevron-down" id="guide-park-calib-icon" class="h-4 w-4 text-slate-400 transition-transform"></i>
-          </div>
+          </button>
           <div id="guide-park-calib" class="mt-3.5 pt-3.5 border-t border-slate-800/80 space-y-3.5">
             <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5 text-xs">
               <div class="p-2.5 rounded-xl bg-slate-950/80 border border-slate-800">
@@ -1511,7 +1575,7 @@
           </div>
         </div>
 
-        <!-- Evidence-Based Clinical Weightage Matrix (Early Detection Protocol) -->
+        <!-- Experimental weighted-summary panel -->
         <div id="park-weightage-container" class="rounded-xl bg-slate-950/90 border border-amber-900/60 p-4 sm:p-5 space-y-3.5 shadow-inner">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-amber-950/80 pb-2.5">
             <div class="flex items-center gap-2">
@@ -1519,7 +1583,7 @@
               <span class="text-xs sm:text-sm font-bold text-slate-100 uppercase tracking-wide">Multi-Modal Weightage Stratification (Early Detection Protocol)</span>
             </div>
             <span class="text-[11px] text-amber-300 font-semibold bg-amber-950/90 border border-amber-800/80 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 self-start sm:self-auto">
-              <i data-lucide="award" class="h-3 w-3"></i> Real Doctors & Oxford Voice Research
+            <i data-lucide="info" class="h-3 w-3"></i> Experimental heuristic
             </span>
           </div>
 
@@ -1527,7 +1591,7 @@
           <div class="space-y-1.5">
             <div class="flex justify-between items-center text-xs font-semibold">
               <span class="text-slate-300">Station Weightage Allocation:</span>
-              <span id="park-weighted-index-val" class="font-bold text-amber-300 text-sm">Weighted Risk Index: --</span>
+              <span id="park-weighted-index-val" class="font-bold text-amber-300 text-sm">Experimental weighted summary: --</span>
             </div>
             <div id="park-weight-distribution-bar" class="w-full h-3.5 bg-slate-800 rounded-full overflow-hidden flex border border-slate-700">
               <div class="h-full bg-amber-500 transition-all duration-500" style="width: 60%" title="Sustained 'aah' Phonation (Highest): 60%"></div>
@@ -1546,11 +1610,11 @@
             <!-- Dynamically populated via app.js -->
           </div>
 
-          <!-- Clinical Rationale Footer -->
+          <!-- Experimental scoring note -->
           <div class="border-t border-slate-800/90 pt-2.5 flex items-start gap-2 text-[11px] text-slate-400 leading-relaxed">
             <i data-lucide="info" class="h-3.5 w-3.5 text-amber-400 shrink-0 mt-0.5"></i>
             <span id="park-weight-rationale-note">
-              <strong>Clinical Rationale:</strong> Real neurologists and Oxford clinical studies (Little et al., Tsanas et al.) recommend highest weightage for sustained "aah" phonation hold (60-65%) because laryngeal vocal fold micro-tremors and dysphonia manifest up to 5-10 years prior to gross skeletal motor signs, providing the highest sensitivity for early detection.
+              <strong>Experimental heuristic:</strong> Composite weights are not clinically validated and do not replace individual model results.
             </span>
           </div>
         </div>
@@ -1572,10 +1636,10 @@
       <!-- ============================================================= -->
       <div id="park-care-tips" class="space-y-4 pt-4 border-t border-slate-800">
         <div class="flex items-center gap-2">
-          <i data-lucide="sparkles" class="h-5 w-5 text-amber-400"></i>
+          <i data-lucide="heart-pulse" class="h-5 w-5 text-amber-400"></i>
           <div>
-            <h3 class="text-base font-bold text-slate-100">Tips to Take Care: Everyday Vocal & Motor Wellness</h3>
-            <p class="text-xs text-slate-400">Evidence-based vocal strengthening drills, fine-motor exercises, and safety tips</p>
+            <h3 class="text-base font-bold text-slate-100">Voice and movement care tips</h3>
+            <p class="text-xs text-slate-400">Everyday vocal exercises, fine-motor activities and safety tips</p>
           </div>
         </div>
 
@@ -1755,74 +1819,6 @@
     </section>
 
     <!-- ================================================================= -->
-    <!-- TAB 5: MODEL SPECIFICATIONS -->
-    <!-- ================================================================= -->
-    <section id="tab-models-info" class="space-y-6 hidden">
-      <div class="border-b border-slate-800 pb-3.5">
-        <h2 class="text-xl font-bold text-slate-100 tracking-tight">Model Specifications and Validation Protocol</h2>
-        <p class="text-xs sm:text-sm text-slate-400 mt-0.5">Technical clinical documentation, hyperparameters, and cross-validation configurations</p>
-      </div>
-
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs sm:text-sm">
-        <div class="clinical-card border border-slate-800/90 bg-slate-900/70 rounded-2xl p-6 space-y-4 shadow-sm">
-          <div class="flex items-center justify-between border-b border-slate-800/80 pb-3">
-            <h3 class="font-bold text-slate-100 text-sm sm:text-base">Parkinson Vocal Dysphonia Pipeline</h3>
-            <span class="font-mono text-xs text-amber-400 px-2.5 py-0.5 rounded-full bg-amber-950/70 border border-amber-800/60">XGBoost Classifier</span>
-          </div>
-          <p class="text-slate-300 leading-relaxed text-xs sm:text-sm">
-            Trained on voice recordings from Oxford University's phonation dysphonia cohort. Features undergo z-score standardization followed by median-threshold tree feature selection.
-          </p>
-          <div class="space-y-2 font-mono pt-1 text-xs">
-            <div class="flex justify-between py-1.5 border-b border-slate-800/80">
-              <span class="text-slate-400">Scaling:</span>
-              <span class="text-slate-200 font-semibold">StandardScaler</span>
-            </div>
-            <div class="flex justify-between py-1.5 border-b border-slate-800/80">
-              <span class="text-slate-400">Feature selector:</span>
-              <span class="text-slate-200 font-semibold">SelectFromModel (median)</span>
-            </div>
-            <div class="flex justify-between py-1.5 border-b border-slate-800/80">
-              <span class="text-slate-400">Estimators:</span>
-              <span class="text-slate-200 font-semibold">300 trees, depth 4</span>
-            </div>
-            <div class="flex justify-between py-1.5">
-              <span class="text-slate-400">Validation:</span>
-              <span class="text-slate-200 font-semibold">5-Fold Stratified K-Fold</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="clinical-card border border-slate-800/90 bg-slate-900/70 rounded-2xl p-6 space-y-4 shadow-sm">
-          <div class="flex items-center justify-between border-b border-slate-800/80 pb-3">
-            <h3 class="font-bold text-slate-100 text-sm sm:text-base">Respiratory Sound Pipeline</h3>
-            <span class="font-mono text-xs text-teal-400 px-2.5 py-0.5 rounded-full bg-teal-950/70 border border-teal-800/60">LightGBM Classifier</span>
-          </div>
-          <p class="text-slate-300 leading-relaxed text-xs sm:text-sm">
-            Trained on multi-channel auscultations from the ICBHI Respiratory Sound Database. Input audio is resampled to 4,000 Hz with 60 extracted spectral features.
-          </p>
-          <div class="space-y-2 font-mono pt-1 text-xs">
-            <div class="flex justify-between py-1.5 border-b border-slate-800/80">
-              <span class="text-slate-400">Nyquist target:</span>
-              <span class="text-slate-200 font-semibold">4,000 Hz</span>
-            </div>
-            <div class="flex justify-between py-1.5 border-b border-slate-800/80">
-              <span class="text-slate-400">Feature dimension:</span>
-              <span class="text-slate-200 font-semibold">60 acoustic features</span>
-            </div>
-            <div class="flex justify-between py-1.5 border-b border-slate-800/80">
-              <span class="text-slate-400">Class balancing:</span>
-              <span class="text-slate-200 font-semibold">class_weight="balanced"</span>
-            </div>
-            <div class="flex justify-between py-1.5">
-              <span class="text-slate-400">Validation:</span>
-              <span class="text-slate-200 font-semibold">Stratified Group K-Fold</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ================================================================= -->
     <!-- TAB 6: DIAGNOSTIC HISTORY & PATIENT AUDIT TRAIL                   -->
     <!-- ================================================================= -->
     <section id="tab-history" class="space-y-6 hidden">
@@ -1987,7 +1983,7 @@
           <div class="p-3 rounded-xl bg-teal-950/40 border border-teal-800/50 flex items-center justify-between">
             <div>
               <div class="text-xs font-semibold text-teal-300">Quick Clinical Demo Access</div>
-              <div class="text-[11px] text-teal-400/80">Dr. Alex Taylor (Clinical Demo with pre-loaded tests)</div>
+              <div class="text-[11px] text-teal-400/80">Demo account for exploring the screening interface</div>
             </div>
             <button type="button" onclick="loginDemoAccount()" class="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-xs font-medium transition-colors shadow cursor-pointer">
               1-Click Sign In
@@ -2043,8 +2039,9 @@
             </div>
             <div>
               <label class="block text-xs font-medium text-slate-300 mb-1">Password</label>
-              <input type="password" id="reg-password" required minlength="5" placeholder="At least 5 characters" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500">
+              <input type="password" id="reg-password" required minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-teal-500">
             </div>
+            <p class="text-[11px] text-slate-400">Account roles are self-selected and not credential-verified. Each account can use screenings and access only its own saved history.</p>
             <button type="submit" id="reg-submit-btn" class="w-full py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-semibold shadow transition-colors flex items-center justify-center gap-2 cursor-pointer">
               <i data-lucide="user-plus" class="h-3.5 w-3.5"></i>
               <span>Create Account & Start Screening</span>
@@ -2071,10 +2068,10 @@
   <footer class="border-t border-slate-800 bg-slate-900 text-slate-500 text-xs py-3.5">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2">
       <span>Clinical decision support screening tool. Not an autonomous diagnostic instrument.</span>
-      <span class="font-mono text-[11px]">NeuroBreathe Clinical Platform v1.1</span>
+      <span class="font-mono text-[11px]">NeuroBreath-AI</span>
     </div>
   </footer>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>

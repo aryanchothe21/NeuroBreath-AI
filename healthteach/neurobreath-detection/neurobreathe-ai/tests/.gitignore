@@ -1,0 +1,30 @@
+
+
+# Python environments
+venv/
+.venv/
+.venv-linux/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Secrets
+.env
+.env.*
+
+# Databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary files
+temp_uploads/
+*.log
+
+# Training datasets
+neurobreathe-ai/ml_training/data/
+
+# IDE
+.vscode/
+.idea/

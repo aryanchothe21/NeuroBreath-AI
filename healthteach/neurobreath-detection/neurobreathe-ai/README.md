@@ -1,4 +1,4 @@
-# NeuroBreathe AI — Clinical Diagnostic Platform
+# NeuroBreath-AI — Health Screening Platform
 
 NeuroBreathe AI is a unified full-stack biomedical machine learning application combining two pre-trained diagnostic pipelines:
 1. **Parkinson's Disease Voice Biomarker Screening**: An ensemble XGBoost classifier utilizing 22 phonation acoustic features (jitter, shimmer, fundamental frequency, noise harmonics, and nonlinear fractal dynamics like RPDE, DFA, and PPE) to screen for neurological dysphonia.
@@ -9,11 +9,16 @@ NeuroBreathe AI is a unified full-stack biomedical machine learning application 
 ## Key Features
 
 - **Production-Grade FastAPI Backend**: High-performance asynchronous API endpoints for single-patient prediction, batch CSV screening, clinical presets, and audio streaming.
-- **Modern Medical Frontend**: Responsive, dark-themed clinical dashboard built with HTML5, Tailwind CSS, Lucide icons, and Chart.js. Zero Node.js or npm dependencies required.
+- **Modern Medical Frontend**: Responsive, light-theme screening dashboard built with HTML5, Tailwind CSS, Lucide icons, and Chart.js. Zero Node.js or npm dependencies required.
 - **Live Stethoscope / Microphone Recording**: Real-time in-browser audio capture with an HTML5 Web Audio API oscilloscope waveform visualizer.
+- **Guided audio assessments**: Lung-sound, forced-exhalation, and voice recordings provide microphone-permission and recording-level feedback, with a shared microphone selector for devices exposed by the browser. Forced exhalation can be reviewed before submission. Browser microphone access requires localhost or HTTPS.
+- **Microphone noise reduction**: Browser-native noise suppression can be toggled for live recordings. Browser/device support varies, and noise reduction may change the acoustic input. Silent recordings are rejected with test-specific prompts; uploaded files are not altered by this setting.
 - **1-Click Clinical Sound Library**: Preloaded with authentic ICBHI lung sound recordings (COPD, URTI, Healthy) with in-browser playback and 1-click analysis.
 - **Batch Cohort CSV Processing**: Upload multi-patient datasets for instant cohort risk stratification and download enriched diagnostic CSVs.
-- **Biomarker Explainability**: Reference normal ranges and deviation analysis indicating which specific vocal or acoustic biomarkers contributed to the risk score.
+- **Model explainability**: Parkinson results include measured biomarker reference-range comparisons. Both ML results expose the trained model's global feature importance where available; this is not a patient-specific causal explanation.
+- **Composite summaries**: Existing weighted composites remain experimental heuristics, clearly labeled as not clinically validated. They do not override the individual model outputs and are not represented as research-validated clinical weights.
+- **Authentication and roles**: Registration and login use hashed passwords and expiring sessions. Account roles are self-selected and unverified; each account can use screenings and access only its own saved history.
+- **Assessment availability**: Current endpoints cover lung sounds, forced-exhalation audio, camera-based cardiopulmonary measurements, voice biomarkers, and spiral drawing. There is no reaction-time endpoint or dedicated dyspnea symptom questionnaire in this version.
 
 ---
 
@@ -36,6 +41,7 @@ neurobreathe-ai/
 ├── frontend/                       # Modern Clinical UI (Zero-npm SPA)
 │   ├── index.html                  # Responsive UI layout & tabs
 │   ├── styles.css                  # Custom styling & animations
+│   ├── theme.css                   # Light healthcare theme and responsive dashboard
 │   └── app.js                      # Web Audio, Chart.js, API client
 │
 ├── tests/
@@ -54,14 +60,13 @@ neurobreathe-ai/
 Double-click `start.bat`. It will automatically select the dedicated Python environment, launch the server, and open `http://127.0.0.1:8000` in your default browser.
 
 ### Option 2: Python Command Line
-Activate the environment and run `run_app.py`:
+From the `neurobreathe-ai` directory (the one containing `run_app.py`), create an environment, install the model and API dependencies, and launch the app:
 
-```bash
-# Using the dedicated virtual environment
-neurobreathe-ai\ml_training\venv\Scripts\python.exe run_app.py
-
-# Or using standard python
-python run_app.py
+```powershell
+python -m venv ..\venv
+..\venv\Scripts\python.exe -m pip install -r ml_training\requirements.txt
+..\venv\Scripts\python.exe -m pip install fastapi uvicorn python-multipart email-validator httpx
+..\venv\Scripts\python.exe run_app.py
 ```
 
 The application will bind to `http://127.0.0.1:8000` and automatically open your web browser.
@@ -72,20 +77,11 @@ The application will bind to `http://127.0.0.1:8000` and automatically open your
 
 Run the full integration test suite to verify all endpoints, pipelines, and models:
 
-```bash
-neurobreathe-ai\ml_training\venv\Scripts\python.exe tests/test_api.py
+```powershell
+..\venv\Scripts\python.exe tests\test_api.py
 ```
 
-All 9 tests will execute:
-- System health status and model online flags
-- Parkinson clinical presets retrieval
-- Healthy control phonation prediction
-- Parkinson positive patient prediction
-- Clinical respiratory lung sound library listing
-- COPD patient 104 audio classification
-- URTI patient 101 audio classification
-- Multi-patient batch CSV cohort processing
-- Frontend index delivery
+The integration suite checks model readiness and predictions, sample and live audio analysis, silent-input errors, spirometry, composite summaries, authentication, saved history, and frontend delivery.
 
 ---
 
@@ -95,7 +91,7 @@ All 9 tests will execute:
 - `GET /api/health`: Returns overall system status, model readiness, and dataset counts.
 
 ### Clinical Authentication & User Profiles
-- `POST /api/auth/register`: Create clinician/patient account with PBKDF2-HMAC-SHA256 encrypted password hashing, returning secure 30-day session token.
+- `POST /api/auth/register`: Create a patient/clinician account (passwords must be at least 8 characters) with PBKDF2-HMAC-SHA256 password hashing, returning a 30-day session token. The selected role is not a verified professional credential.
 - `POST /api/auth/login`: Authenticate with email and password, returning session token and user profile.
 - `GET /api/auth/me`: Retrieve profile of currently authenticated user via Bearer token.
 - `POST /api/auth/logout`: Revoke active session token.

@@ -85,7 +85,7 @@ def init_db():
         cur.execute("SELECT id FROM users WHERE email = 'demo@neurobreathe.ai'")
         demo_user = cur.fetchone()
         if not demo_user:
-            demo_user_id = create_user(
+            create_user(
                 email="demo@neurobreathe.ai",
                 password="demo1234",
                 full_name="Dr. Alex Taylor (Clinical Demo)",
@@ -94,50 +94,7 @@ def init_db():
                 role="Clinician",
                 clinic="NeuroBreathe Clinic"
             )
-            # Add initial authentic sample diagnostic history for demonstration
-            now_iso = datetime.now().isoformat()
-            earlier_iso = (datetime.now() - timedelta(days=2)).isoformat()
-
-            add_history_record(
-                user_id=demo_user_id,
-                disease="parkinson",
-                test_type="composite",
-                test_title="Unified Multi-Modal Parkinson Assessment",
-                diagnosis="Parkinsonian Vocal & Motor Biomarkers Detected",
-                risk_level="Elevated Likelihood / Specialist Review",
-                risk_color="red",
-                score=78.5,
-                summary="Sustained 'aah' phonation (65% weight) revealed marked jitter/shimmer instability (88% PD likelihood). Spiral drawing showed 5.2 Hz kinematic action tremor.",
-                metrics_json={
-                    "vocal_score": 88.0,
-                    "spiral_score": 62.0,
-                    "mpt_duration": 8.4,
-                    "highest_weight_test": "Sustained 'Ahhh' Phonation Hold Test",
-                    "top_weight_pct": 65.0
-                },
-                timestamp=earlier_iso
-            )
-
-            add_history_record(
-                user_id=demo_user_id,
-                disease="respiratory",
-                test_type="composite",
-                test_title="Unified Multi-Modal Respiratory Assessment",
-                diagnosis="Obstructive Airway Pattern Detected (High Suspicion of COPD)",
-                risk_level="High Suspicion of COPD / Obstruction",
-                risk_color="red",
-                score=82.0,
-                summary="Electronic lung audio (55% weight) confirmed turbulent expiratory wheezing. Virtual spirometry showed airflow limitation (FEV1/FVC: 62.5% vs 70% cutoff).",
-                metrics_json={
-                    "lung_audio_score": 88.4,
-                    "spirometry_score": 75.0,
-                    "fev1_fvc_percent": 62.5,
-                    "highest_weight_test": "Lung Audio & Stethoscope Breath Sound",
-                    "top_weight_pct": 55.0
-                },
-                timestamp=now_iso
-            )
-            logger.info("Initialized default demo clinical account with sample test history.")
+            logger.info("Initialized default demo account without fabricated screening history.")
     except Exception as e:
         logger.error(f"Failed to initialize database: {e}")
     finally:

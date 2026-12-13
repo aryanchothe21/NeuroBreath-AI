@@ -163,26 +163,28 @@ def test_all_endpoints():
         import io, struct
         import numpy as np
         sr = 22050
+        def encode_wav(samples, sample_rate):
+            int_samples = (samples * 32767).astype(np.int16).tobytes()
+            hdr = bytearray()
+            hdr.extend(b'RIFF')
+            hdr.extend(struct.pack('<I', 36 + len(int_samples)))
+            hdr.extend(b'WAVEfmt ')
+            hdr.extend(struct.pack('<I', 16))
+            hdr.extend(struct.pack('<H', 1))
+            hdr.extend(struct.pack('<H', 1))
+            hdr.extend(struct.pack('<I', sample_rate))
+            hdr.extend(struct.pack('<I', sample_rate * 2))
+            hdr.extend(struct.pack('<H', 2))
+            hdr.extend(struct.pack('<H', 16))
+            hdr.extend(b'data')
+            hdr.extend(struct.pack('<I', len(int_samples)))
+            return bytes(hdr) + int_samples
+
         dur = 2.5
         t = np.linspace(0, dur, int(sr * dur), endpoint=False)
         # Synthesize sustained /a/ at 180 Hz
         y = (0.5 * np.sin(2 * np.pi * 180.0 * t) + 0.01 * np.random.randn(len(t))).astype(np.float32)
-        int_samples = (y * 32767).astype(np.int16).tobytes()
-
-        hdr = bytearray()
-        hdr.extend(b'RIFF')
-        hdr.extend(struct.pack('<I', 36 + len(int_samples)))
-        hdr.extend(b'WAVEfmt ')
-        hdr.extend(struct.pack('<I', 16))
-        hdr.extend(struct.pack('<H', 1))
-        hdr.extend(struct.pack('<H', 1))
-        hdr.extend(struct.pack('<I', sr))
-        hdr.extend(struct.pack('<I', sr * 2))
-        hdr.extend(struct.pack('<H', 2))
-        hdr.extend(struct.pack('<H', 16))
-        hdr.extend(b'data')
-        hdr.extend(struct.pack('<I', len(int_samples)))
-        synthetic_wav = bytes(hdr) + int_samples
+        synthetic_wav = encode_wav(y, sr)
 
         res = client.post(
             "/api/parkinson/predict-audio",
@@ -193,10 +195,39 @@ def test_all_endpoints():
         assert park_audio_data["status"] == "success"
         assert "mpt" in park_audio_data["data"]
         assert park_audio_data["data"]["mpt"]["duration_seconds"] > 1.0
+        assert park_audio_data["data"]["mpt"]["risk_level"] == "High Risk"
         assert "biomarker_analysis" in park_audio_data["data"]
+        assert park_audio_data["data"]["model_feature_importance"]
         print(f"[PASSED] Parkinson phonation MPT assessment verified (MPT: {park_audio_data['data']['mpt']['duration_seconds']}s, Diagnosis: {park_audio_data['data']['diagnosis']}).")
 
-        # 11. Fast Breathing Live Microphone Audio Screening (High Risk)
+        # A continuous 16-second phonation meets the low-risk MPT threshold.
+        dur = 16.0
+        t = np.linspace(0, dur, int(sr * dur), endpoint=False)
+        continuous_voice = (0.5 * np.sin(2 * np.pi * 180.0 * t)).astype(np.float32)
+        res = client.post(
+            "/api/parkinson/predict-audio",
+            files={"file": ("continuous_phonation.wav", encode_wav(continuous_voice, sr), "audio/wav")}
+        )
+        assert res.status_code == 200
+        continuous_mpt = res.json()["data"]["mpt"]
+        assert continuous_mpt["duration_seconds"] >= 15.0
+        assert continuous_mpt["risk_level"] == "Low Risk"
+
+        # Separate voiced segments do not combine into one sustained phonation.
+        segment_duration = 8.0
+        segment_t = np.linspace(0, segment_duration, int(sr * segment_duration), endpoint=False)
+        voice_segment = (0.5 * np.sin(2 * np.pi * 180.0 * segment_t)).astype(np.float32)
+        interrupted_voice = np.concatenate((voice_segment, np.zeros(int(sr * 0.5), dtype=np.float32), voice_segment))
+        res = client.post(
+            "/api/parkinson/predict-audio",
+            files={"file": ("interrupted_phonation.wav", encode_wav(interrupted_voice, sr), "audio/wav")}
+        )
+        assert res.status_code == 200
+        interrupted_mpt = res.json()["data"]["mpt"]
+        assert interrupted_mpt["duration_seconds"] < 15.0
+        assert interrupted_mpt["risk_level"] == "High Risk"
+
+        # 11. Fast breathing telemetry does not override the audio model output
         sr = 4000
         dur = 8.0
         t = np.linspace(0, dur, int(sr * dur), endpoint=False)
@@ -228,10 +259,20 @@ def test_all_endpoints():
         assert res.status_code == 200
         fast_data = res.json()
         assert fast_data["status"] == "success"
-        assert fast_data["data"]["risk_color"] == "red"
+        assert fast_data["data"]["model_feature_importance"]
         assert fast_data["data"]["respiratory_rate"]["bpm"] >= 22.0
         assert fast_data["data"]["respiratory_rate"]["is_fast"] is True
-        print(f"[PASSED] Fast breathing test verified -> BPM: {fast_data['data']['respiratory_rate']['bpm']}, Risk: {fast_data['data']['risk_level']}.")
+
+        res_model = client.post(
+            "/api/respiratory/predict-audio",
+            files={"file": ("recorded_lung_sound.wav", fast_wav, "audio/wav")}
+        )
+        assert res_model.status_code == 200
+        model_data = res_model.json()["data"]
+        assert fast_data["data"]["prediction"] == model_data["prediction"]
+        assert fast_data["data"]["probabilities"] == model_data["probabilities"]
+        assert fast_data["data"]["risk_color"] == model_data["risk_color"]
+        print(f"[PASSED] Fast breathing metric reported without overriding model output (BPM: {fast_data['data']['respiratory_rate']['bpm']}).")
 
         # 12. Normal / Slow Breathing Live Microphone Audio Screening (Low Risk / Healthy)
         # 14 BPM: 1 breath cycle every 4.3s -> frequency 0.233 Hz
@@ -262,10 +303,44 @@ def test_all_endpoints():
         assert res.status_code == 200
         slow_data = res.json()
         assert slow_data["status"] == "success"
-        assert slow_data["data"]["risk_color"] == "emerald"
+        expected_risk_color = (
+            "amber" if slow_data["data"]["probabilities"]["COPD"] >= 0.45 else "teal"
+        )
+        assert slow_data["data"]["risk_color"] == expected_risk_color
         assert slow_data["data"]["respiratory_rate"]["bpm"] < 22.0
         assert slow_data["data"]["respiratory_rate"]["is_fast"] is False
         print(f"[PASSED] Normal/Slow breathing test verified -> BPM: {slow_data['data']['respiratory_rate']['bpm']}, Risk: {slow_data['data']['risk_level']}.")
+
+        # Silent recordings must prompt for audible lung-sound input
+        silent_wav = bytes(hdr_fast) + bytes(len(fast_samples))
+        res_empty = client.post(
+            "/api/respiratory/predict-audio",
+            files={"file": ("empty_lung_sound.wav", b"", "audio/wav")}
+        )
+        assert res_empty.status_code == 400
+        assert "Please provide lung-sound audio" in res_empty.json()["detail"]
+
+        res_silent = client.post(
+            "/api/respiratory/predict-audio",
+            data={"is_live_mic": "true"},
+            files={"file": ("recorded_lung_sound.wav", silent_wav, "audio/wav")}
+        )
+        assert res_silent.status_code == 400
+        assert "Please provide lung-sound audio" in res_silent.json()["detail"]
+
+        res_empty_voice = client.post(
+            "/api/parkinson/predict-audio",
+            files={"file": ("empty_phonation.wav", b"", "audio/wav")}
+        )
+        assert res_empty_voice.status_code == 400
+        assert 'Please provide sustained "ah" audio' in res_empty_voice.json()["detail"]
+
+        res_silent_voice = client.post(
+            "/api/parkinson/predict-audio",
+            files={"file": ("phonation_recording.wav", silent_wav, "audio/wav")}
+        )
+        assert res_silent_voice.status_code == 400
+        assert 'Please provide sustained "ah" audio' in res_silent_voice.json()["detail"]
 
         # 13. Frontend HTML Delivery
         res = client.get("/")
@@ -333,6 +408,21 @@ def test_all_endpoints():
         assert spiro_data["data"]["fev1_fvc_percent"] >= 65.0
         assert len(spiro_data["data"]["flow_volume_curve"]) > 5
         print(f"[PASSED] Virtual Acoustic Spirometry test verified (FEV1/FVC: {spiro_data['data']['fev1_fvc_percent']}%, PEF: {spiro_data['data']['pef_lps']} L/s, Grade: {spiro_data['data']['obstruction_grade']}).")
+
+        silent_spiro_wav = bytes(hdr_spiro) + bytes(len(spiro_samples))
+        res_empty_spiro = client.post(
+            "/api/respiratory/test-spirometry",
+            files={"file": ("empty_forced_exhalation.wav", b"", "audio/wav")}
+        )
+        assert res_empty_spiro.status_code == 400
+        assert "Please provide forced-breath audio" in res_empty_spiro.json()["detail"]
+
+        res_silent_spiro = client.post(
+            "/api/respiratory/test-spirometry",
+            files={"file": ("forced_exhalation.wav", silent_spiro_wav, "audio/wav")}
+        )
+        assert res_silent_spiro.status_code == 400
+        assert "Please provide forced-breath audio" in res_silent_spiro.json()["detail"]
 
         # 16. Contactless Webcam rPPG Cardiopulmonary Coupling Test (RSA)
         rppg_samples = []
@@ -494,4 +584,3 @@ def test_all_endpoints():
 
 if __name__ == "__main__":
     test_all_endpoints()
-

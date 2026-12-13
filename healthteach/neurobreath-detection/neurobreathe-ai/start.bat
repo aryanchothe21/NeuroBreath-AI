@@ -20,3 +20,17 @@ if exist "..\venv\Scripts\python.exe" (
 )
 
 pause
+
+
+//run cmds
+python -m venv ..\venv
+Set-ExecutionPolicy -Scope Process Bypass
+..\venv\Scripts\Activate.ps1  
+
+//
+pip install -r requirements.txt
+//
+python run_app.py
+
+
+

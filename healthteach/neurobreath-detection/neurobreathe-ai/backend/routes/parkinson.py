@@ -113,7 +113,10 @@ async def predict_parkinson_audio(file: UploadFile = File(...)):
     try:
         content = await file.read()
         if len(content) == 0:
-            raise HTTPException(status_code=400, detail="Recorded phonation audio is empty.")
+            raise HTTPException(
+                status_code=400,
+                detail='Please provide sustained "ah" audio from a file or microphone, then try again.'
+            )
 
         with open(temp_path, "wb") as f:
             f.write(content)
@@ -163,8 +166,8 @@ class ParkinsonCompositeRequest(BaseModel):
 async def predict_parkinson_composite(req: ParkinsonCompositeRequest):
     """
     Combines voice acoustic phonation (MPT & 22 MDVP biomarkers) with digital Archimedes
-    spiral motor kinematics into a unified multi-test Parkinson assessment with evidence-based
-    clinical weightages (highest weight assigned to sustained 'aah' phonation for early detection).
+    spiral motor kinematics into an experimental weighted summary. It is not clinically validated
+    and does not replace or alter any individual model result.
     """
     vocal = req.vocal
     spiral = req.spiral
@@ -175,9 +178,7 @@ async def predict_parkinson_composite(req: ParkinsonCompositeRequest):
     findings = []
     weight_breakdown = []
 
-    # 1. Evaluate Vocal Test (Highest Clinical Priority for Early Detection)
-    # Research basis: Max Little et al. (Oxford University), Tsanas et al., Movement Disorder Society.
-    # Laryngeal micro-tremors and dysphonia precede gross motor symptoms by 5-10 years.
+    # Prototype weights are not clinically validated.
     v_active = vocal is not None
     s_active = spiral is not None
     o_active = other is not None
@@ -250,7 +251,7 @@ async def predict_parkinson_composite(req: ParkinsonCompositeRequest):
             "weighted_contribution": round(vocal_wt * v_score / 100.0, 1),
             "status": v_status,
             "risk_color": v_color,
-            "clinical_rationale": "Oxford & MDS clinical literature demonstrates vocal acoustic perturbation (jitter, shimmer, PPE) appears up to 5-10 years prior to gross motor symptoms, offering the highest early diagnostic sensitivity."
+            "clinical_rationale": "Experimental prototype weighting only; not clinically validated."
         })
 
     # 2. Spiral Scoring (Second Highest Weight: Archimedes Spiral Kinematics)
@@ -282,7 +283,7 @@ async def predict_parkinson_composite(req: ParkinsonCompositeRequest):
             "weighted_contribution": round(spiral_wt * s_score / 100.0, 1),
             "status": s_status,
             "risk_color": s_color,
-            "clinical_rationale": "Evaluates subclinical 4-7 Hz action tremor, drawing jerk, and micrographia decay. Captures fine motor dysmetria and bradykinesia."
+            "clinical_rationale": "Experimental prototype weighting only; not clinically validated."
         })
 
     # 3. Other Secondary Biomarkers Scoring (Tertiary Weight)
@@ -313,7 +314,7 @@ async def predict_parkinson_composite(req: ParkinsonCompositeRequest):
             "weighted_contribution": round(other_wt * o_score / 100.0, 1),
             "status": o_status,
             "risk_color": o_color,
-            "clinical_rationale": "Provides corroborating multi-dimensional validation across nonlinear dynamical voice metrics and baseline motor profiles."
+            "clinical_rationale": "Experimental prototype weighting only; not clinically validated."
         })
 
     # Calculate Weighted Composite Score
@@ -330,13 +331,13 @@ async def predict_parkinson_composite(req: ParkinsonCompositeRequest):
         overall_status = "Awaiting Parkinson Tests"
         overall_badge = "No Tests Completed"
         risk_color = "slate"
-        plain_summary = "Please complete at least one test (Vocal Phonation or Archimedes Spiral) to generate an evidence-weighted assessment."
+        plain_summary = "Please complete at least one test (Vocal Phonation or Archimedes Spiral) to generate an experimental weighted summary."
     elif composite_score >= 60.0 or signals >= 2 or (total_tests == 1 and signals == 1):
         overall_status = "Elevated Risk — Parkinsonian Vocal & Motor Biomarkers Detected"
         overall_badge = "Elevated Likelihood / Specialist Review"
         risk_color = "red"
         plain_summary = (
-            "Your evidence-weighted multi-modal assessment indicates acoustic vocal frequency perturbations and/or motor tremors "
+            "The experimental weighted summary combines the available vocal and/or motor screening outputs. It is not a diagnosis. "
             "frequently seen in early-stage parkinsonian conditions. Sustained 'aah' phonation (clinical early detection priority) "
             "revealed meaningful acoustic deviations. Neurological specialist review is recommended."
         )
@@ -397,10 +398,8 @@ async def predict_parkinson_composite(req: ParkinsonCompositeRequest):
     }
 
     clinical_evidence_rationale = (
-        "Diagnostic weightages are calibrated following clinical neurology guidelines (Oxford University Parkinson Voice Dataset, "
-        "Little et al. IEEE TBME, MDS Early Diagnosis Criteria): Sustained 'aah' phonation holds the HIGHEST weight (60-65%) "
-        "because vocal fold micro-tremors and hypokinetic dysphonia appear 5-10 years prior to gross skeletal motor signs, "
-        "followed by Archimedes spiral drawing kinematics (30-35%) and secondary biomarker profiles (10%)."
+        "This composite uses an experimental prototype weighting. Its percentages have not been clinically validated. "
+        "Individual screening outputs remain available and are not modified by this summary."
     )
 
     response = {
@@ -413,6 +412,8 @@ async def predict_parkinson_composite(req: ParkinsonCompositeRequest):
         "composite_score": composite_score,
         "composite_percentage": f"{composite_score}%",
         "highest_weight_test": "Sustained 'Ahhh' Phonation Hold Test",
+        "composite_method": "experimental_heuristic",
+        "clinical_validation": "not_validated",
         "weight_breakdown": weight_breakdown,
         "clinical_evidence_rationale": clinical_evidence_rationale,
         "signals": signals,
@@ -425,5 +426,3 @@ async def predict_parkinson_composite(req: ParkinsonCompositeRequest):
     }
     response["data"] = {**response}
     return response
-
-

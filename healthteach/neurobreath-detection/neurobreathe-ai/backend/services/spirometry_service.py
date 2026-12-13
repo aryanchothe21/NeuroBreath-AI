@@ -144,6 +144,8 @@ def analyze_forced_spirometry(file_path: str, filename_hint: str = "") -> Dict[s
 
     if duration_sec < 0.7:
         raise ValueError("Exhalation recording too brief (minimum 1.0–1.5 seconds required). Please take a deep breath and blow steadily into the microphone.")
+    if float(np.sqrt(np.mean(np.square(y)))) < 1e-5:
+        raise ValueError("No exhalation input was detected. Please provide forced-breath audio from a microphone, then try again.")
 
     # 1. High-pass filter above 90 Hz to remove DC offset, handling pops, and low-frequency rumble
     b, a = signal.butter(4, 90.0 / (sr / 2.0), btype='highpass')
@@ -335,4 +337,3 @@ def analyze_forced_spirometry(file_path: str, filename_hint: str = "") -> Dict[s
         "normal_reference_curve": normal_reference_curve,
         "duration_seconds": round(duration_sec, 2)
     }
-

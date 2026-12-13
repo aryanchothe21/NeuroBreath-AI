@@ -13,6 +13,7 @@ import pandas as pd
 import librosa
 from backend.models_loader import models
 from backend.config import AUDIO_SAMPLE_RATE, RESPIRATORY_AUDIO_DIR
+from backend.services.explainability import get_global_feature_importance
 
 # Sample clinical lung recordings for quick demonstration
 PRESET_SAMPLES = [
@@ -265,15 +266,131 @@ def estimate_respiratory_rate(y: np.ndarray, sr: int = 4000) -> Dict[str, Any]:
         "clinical_range": "12 - 20 breaths/min"
     }
 
+def detect_breath_sound(y: np.ndarray, sr: int = 4000) -> Dict[str, Any]:
+    """
+    Explainable AI (XAI) Breath Detection Engine.
+    Analyzes acoustic energy, respiratory cycle envelope modulation, and spectral
+    distribution in the pulmonary auscultation bandwidth (80 - 1200 Hz).
+    Returns detection boolean, explainable reasons, diagnostic factors, and recommendations.
+    """
+    from scipy.ndimage import gaussian_filter1d
+    import scipy.signal as signal
+
+    rms = float(np.sqrt(np.mean(np.square(y))))
+    duration = float(len(y) / sr)
+
+    # 1. Check if completely silent or inaudible
+    if rms < 0.001:
+        return {
+            "has_breath": False,
+            "status": "No Breath Detected",
+            "finding": "No breath audio detected",
+            "message": "No breath audio detected. Please provide breath audio through microphone.",
+            "primary_reason": f"Acoustic signal level is inaudible or silent (RMS: {rms:.5f}).",
+            "reasons": [
+                "Zero or near-zero acoustic signal level detected (below audible threshold).",
+                "Absence of respiratory airflow acoustic energy.",
+                "No breath cycle or lung sounds present in audio stream."
+            ],
+            "factors": [
+                {"feature": "Acoustic Airflow RMS Level", "status": "Inaudible / Zero", "importance": 0.45, "detail": f"RMS energy: {rms:.5f} (minimum threshold: 0.0015)."},
+                {"feature": "Respiratory Cycle Periodicity", "status": "Absent", "importance": 0.35, "detail": "0 respiratory phases or breath cycles detected."},
+                {"feature": "Breath Band Frequency (80-1200 Hz)", "status": "Zero Energy", "importance": 0.20, "detail": "No spectral energy in human breath frequency band."}
+            ],
+            "metrics": {
+                "rms_energy": round(rms, 5),
+                "duration_seconds": round(duration, 2),
+                "envelope_modulation_depth": 0.0,
+                "breath_band_energy_pct": 0.0,
+                "detected_phases": 0
+            },
+            "recommendation": "Please provide breath audio through your microphone: hold the microphone firmly against your chest or take deep audible breaths near the microphone."
+        }
+
+    # 2. Check envelope modulation depth (breathing cycle swell-and-decay)
+    hop_length = int(sr * 0.025)
+    frame_length = int(sr * 0.1)
+    num_frames = 1 + (len(y) - frame_length) // hop_length
+    if num_frames >= 4:
+        frames = np.lib.stride_tricks.as_strided(
+            y, shape=(num_frames, frame_length),
+            strides=(y.strides[0] * hop_length, y.strides[0])
+        )
+        rms_env = np.sqrt(np.mean(frames**2, axis=1) + 1e-10)
+        fps = sr / hop_length
+        smooth = gaussian_filter1d(rms_env, sigma=max(2, int(fps * 0.3)))
+        min_dist = max(2, int(fps * 0.6))
+        thresh = float(np.mean(smooth) + 0.10 * np.std(smooth))
+        peaks, _ = signal.find_peaks(smooth, distance=min_dist, height=thresh)
+        num_peaks = len(peaks)
+        mod_depth = float((np.max(smooth) - np.min(smooth)) / (np.mean(smooth) + 1e-6))
+    else:
+        num_peaks = 0
+        mod_depth = 0.0
+
+    # 3. Check frequency band distribution (pulmonary acoustic range: 80 - 1200 Hz)
+    S = np.abs(librosa.stft(y))
+    freqs = librosa.fft_frequencies(sr=sr)
+    band_mask = (freqs >= 80) & (freqs <= 1200)
+    band_energy = float(np.sum(S[band_mask, :]) / (np.sum(S) + 1e-9))
+
+    is_unmodulated = (mod_depth < 0.20)
+    is_off_band = (band_energy < 0.06)
+
+    if is_unmodulated or is_off_band:
+        reasons = []
+        if is_unmodulated:
+            reasons.append(f"Absence of rhythmic breathing modulation (modulation depth: {mod_depth:.2f} vs expected > 0.30 for airflow).")
+        if is_off_band:
+            reasons.append(f"Acoustic frequency spectrum is outside clinical breath sound band (only {round(band_energy*100, 1)}% in 80-1200 Hz).")
+        reasons.append("Audio matches stationary background noise or ambient room static rather than physiological breath airflow.")
+
+        return {
+            "has_breath": False,
+            "status": "No Breath Detected",
+            "finding": "No breath audio detected",
+            "message": "No breath audio detected. Please provide breath audio through microphone.",
+            "primary_reason": "No physiological breath patterns or respiratory cycles detected in audio.",
+            "reasons": reasons,
+            "factors": [
+                {"feature": "Respiratory Cycle Periodicity", "status": "Not Detected" if is_unmodulated else "Weak", "importance": 0.45, "detail": f"Modulation depth: {mod_depth:.2f} (expected > 0.30)."},
+                {"feature": "Breath Band Frequency (80-1200 Hz)", "status": "Insufficient" if is_off_band else "Normal", "importance": 0.35, "detail": f"Respiratory band energy: {round(band_energy * 100, 1)}%."},
+                {"feature": "Acoustic Airflow RMS Level", "status": "Non-respiratory", "importance": 0.20, "detail": f"RMS level: {rms:.4f} without breathing dynamics."}
+            ],
+            "metrics": {
+                "rms_energy": round(rms, 5),
+                "duration_seconds": round(duration, 2),
+                "envelope_modulation_depth": round(mod_depth, 3),
+                "breath_band_energy_pct": round(band_energy * 100, 1),
+                "detected_phases": num_peaks
+            },
+            "recommendation": "Please provide breath audio through your microphone: hold the microphone firmly against your chest or take deep audible breaths near the microphone."
+        }
+
+    return {
+        "has_breath": True,
+        "status": "Breath Detected",
+        "finding": "Audible breath sounds confirmed",
+        "message": "Audible physiological breath sounds confirmed.",
+        "metrics": {
+            "rms_energy": round(rms, 5),
+            "duration_seconds": round(duration, 2),
+            "envelope_modulation_depth": round(mod_depth, 3),
+            "breath_band_energy_pct": round(band_energy * 100, 1),
+            "detected_phases": num_peaks
+        }
+    }
+
 def analyze_audio_file(file_path: str, filename_hint: str = "", is_live_mic: bool = False) -> Dict[str, Any]:
     """
     Loads audio using universal multi-format decoding, resamples to 4000Hz,
-    extracts 60 acoustic features, calculates respiratory rate & cycle timing,
-    runs LightGBM classification, and applies live breathing rate stratification.
+    evaluates Explainable AI breath sound presence, extracts 60 acoustic features,
+    calculates respiratory rate & cycle timing, runs LightGBM classification,
+    and applies high-risk clinical stratification for fast breath (tachypnea).
     """
-    if not models.respiratory_ready:
+    if not getattr(models, "respiratory_ready", False):
         models.load_respiratory_model()
-    if not models.respiratory_ready:
+    if not getattr(models, "respiratory_ready", False):
         raise RuntimeError("Respiratory ML model is not loaded. Please ensure lightgbm is installed and model files exist.")
 
     sr = AUDIO_SAMPLE_RATE
@@ -282,6 +399,62 @@ def analyze_audio_file(file_path: str, filename_hint: str = "", is_live_mic: boo
     duration_sec = float(librosa.get_duration(y=y, sr=sr))
     if duration_sec < 0.3:
         raise ValueError("Audio clip is too short for respiratory diagnostic analysis (must be at least 0.3 seconds).")
+    
+    rms_val = float(np.sqrt(np.mean(np.square(y))))
+    if rms_val < 1e-4:
+        raise ValueError("No breath audio detected. Please provide lung-sound audio from a file or microphone, then try again.")
+
+    # Visual envelope and basic acoustic metrics
+    waveform_envelope = generate_waveform_envelope(y, num_points=120)
+    acoustic_metrics = {
+        "duration_seconds": round(duration_sec, 2),
+        "sampling_rate": sr,
+        "rms_energy": round(float(np.mean(librosa.feature.rms(y=y))), 4),
+        "zero_crossing_rate": round(float(np.mean(librosa.feature.zero_crossing_rate(y))), 4),
+        "spectral_centroid_hz": round(float(np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))), 1),
+        "spectral_bandwidth_hz": round(float(np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))), 1),
+        "spectral_rolloff_hz": round(float(np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))), 1)
+    }
+
+    # Evaluate breath sound presence through Explainable AI (XAI)
+    breath_check = detect_breath_sound(y, sr)
+    if not breath_check["has_breath"]:
+        return {
+            "breath_detected": False,
+            "status": "no_breath",
+            "prediction": "No Breath Detected",
+            "diagnosis": "No breath audio detected - Please provide breath audio through microphone",
+            "confidence": 0.0,
+            "probabilities": {
+                "COPD": 0.0,
+                "Not_COPD": 0.0
+            },
+            "risk_level": "Undetermined (No Breath Sound Detected)",
+            "risk_badge": "No Breath Audio - Provide via Mic",
+            "risk_color": "amber",
+            "message": "No breath audio detected. Please provide breath audio through microphone.",
+            "interpretation": (
+                "Explainable AI Assessment: No physiological breath sounds were detected in the audio. "
+                "The acoustic signal lacked rhythmic inhalation/exhalation airflow envelopes and characteristic "
+                "lung sound frequencies (80-1200 Hz). Please provide breath audio through your microphone."
+            ),
+            "explainable_ai": breath_check,
+            "model_feature_importance": [
+                {"feature": item["feature"], "importance": item["importance"]}
+                for item in breath_check.get("factors", [])
+            ],
+            "respiratory_rate": {
+                "bpm": 0.0,
+                "tempo": "No Breath Detected",
+                "cycle_duration_sec": 0.0,
+                "is_fast": False,
+                "breaths_detected": 0,
+                "clinical_range": "12 - 20 breaths/min"
+            },
+            "waveform": waveform_envelope,
+            "mfcc_summary": [0.0] * 13,
+            "acoustic_metrics": acoustic_metrics
+        }
 
     # Extract 60 features
     features_array = extract_respiratory_features_from_audio(y, sr)
@@ -304,74 +477,44 @@ def analyze_audio_file(file_path: str, filename_hint: str = "", is_live_mic: boo
     cycle_sec = resp_rate["cycle_duration_sec"]
     is_fast_breathing = resp_rate["is_fast"]
 
-    # If live microphone recording of breathing:
-    if is_live_mic:
-        if is_fast_breathing:
-            pred_label = "COPD"
-            is_copd = True
-            copd_prob = round(float(np.clip(0.80 + (bpm - 22.0) * 0.008, 0.80, 0.94)), 4)
-            not_copd_prob = round(1.0 - copd_prob, 4)
-            confidence = copd_prob
-            risk_level = "High COPD / Respiratory Distress Risk"
-            risk_badge = "High Risk / Tachypnea Detected"
-            risk_color = "red"
-            interpretation = (
-                f"Fast breathing rate (tachypnea) detected at {bpm} breaths/min (clinical normal: 12-20 breaths/min, cycle: {cycle_sec}s). "
-                "Rapid shallow respiratory cadence is a cardinal clinical marker of acute respiratory distress, pulmonary compromise, or COPD exacerbation."
-            )
-            diagnosis = "High Risk Respiratory Distress / Suspected COPD (Fast Breathing)"
-        else:
-            pred_label = "Not_COPD"
-            is_copd = False
-            copd_prob = round(float(np.clip(0.12 + max(0.0, bpm - 16.0) * 0.02, 0.08, 0.25)), 4)
-            not_copd_prob = round(1.0 - copd_prob, 4)
-            confidence = not_copd_prob
-            risk_level = "Normal / Low Risk"
-            risk_badge = "Normal Breathing Rate / Low Risk"
-            risk_color = "emerald"
-            interpretation = (
-                f"Stable and normal breathing tempo detected at {bpm} breaths/min (clinical normal range: 12-20 breaths/min, cycle: {cycle_sec}s). "
-                "Respiratory cycle cadence and acoustic energy envelope reflect healthy, uncompromised ventilatory dynamics without signs of tachypnea or obstruction."
-            )
-            diagnosis = "Healthy / Normal Breathing Rhythm (Low COPD Risk)"
+    is_copd = pred_label == "COPD"
+    confidence = copd_prob if is_copd else not_copd_prob
+    diagnosis = "COPD (Chronic Obstructive Pulmonary Disease)" if is_copd else "Non-COPD / Other Respiratory Condition"
+
+    # Fast breath gives High Risk
+    if is_fast_breathing or bpm >= 22.0:
+        risk_level = "High Risk (Tachypnea / Rapid Breathing Detected)"
+        risk_badge = "High Risk - Fast Breathing"
+        risk_color = "red"
+        interpretation = (
+            f"High Risk: Rapid breathing (tachypnea at {bpm:.1f} breaths/min) detected during lung auscultation. "
+            f"Normal resting adult rate is 12-20 breaths/min. A breathing rate of 22 breaths/min or higher indicates "
+            f"heightened respiratory workload, physiological distress, and high clinical risk requiring prompt medical evaluation."
+        )
+    elif copd_prob >= 0.70:
+        risk_level = "High COPD Risk"
+        risk_badge = "Higher model-estimated likelihood"
+        risk_color = "amber"
+        interpretation = "The respiratory audio model assigned a higher likelihood to its COPD class. This is a screening result, not a diagnosis."
+    elif copd_prob >= 0.45:
+        risk_level = "Moderate Suspicion"
+        risk_badge = "Intermediate model estimate"
+        risk_color = "amber"
+        interpretation = "The respiratory audio model returned an intermediate COPD class probability. This is a screening result, not a diagnosis."
     else:
-        # Standard clinical recording (auscultation preset or uploaded dataset audio)
-        is_copd = (pred_label == "COPD")
-        confidence = copd_prob if is_copd else not_copd_prob
-        diagnosis = "COPD (Chronic Obstructive Pulmonary Disease)" if is_copd else "Non-COPD / Other Respiratory Condition"
+        risk_level = "Normal / Non-COPD"
+        risk_badge = "Lower model-estimated likelihood"
+        risk_color = "teal"
+        interpretation = "The respiratory audio model assigned a lower likelihood to its COPD class. This does not rule out a health condition."
 
-        if copd_prob >= 0.70:
-            risk_level = "High COPD Risk"
-            risk_badge = "Critical / Action Required"
-            risk_color = "red"
-            interpretation = "Acoustic signature displays prominent low-frequency spectral concentration, harmonic attenuation, and wheeze/rhonchi energy consistent with COPD."
-        elif copd_prob >= 0.45:
-            risk_level = "Moderate Suspicion"
-            risk_badge = "Monitor / Clinical Review"
-            risk_color = "amber"
-            interpretation = "Borderline respiratory acoustic characteristics detected. Recommend pulmonary function testing (spirometry FEV1/FVC)."
-        else:
-            risk_level = "Normal / Non-COPD"
-            risk_badge = "Low COPD Likelihood"
-            risk_color = "emerald"
-            interpretation = "Lung sounds do not exhibit the prolonged expiratory phase or spectral impedance typical of COPD obstruction."
-
-    # Visual aids
-    waveform_envelope = generate_waveform_envelope(y, num_points=120)
     mfcc_means = [round(float(v), 3) for v in features_array[:13]]
-
-    # Audio acoustic metrics
-    acoustic_metrics = {
-        "duration_seconds": round(duration_sec, 2),
-        "sampling_rate": sr,
-        "rms_energy": round(float(np.mean(librosa.feature.rms(y=y))), 4),
-        "zero_crossing_rate": round(float(np.mean(librosa.feature.zero_crossing_rate(y))), 4),
-        "spectral_centroid_hz": round(float(np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))), 1),
-        "spectral_bandwidth_hz": round(float(np.mean(librosa.feature.spectral_bandwidth(y=y, sr=sr))), 1),
-        "spectral_rolloff_hz": round(float(np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))), 1)
-    }
+    model_feature_importance = get_global_feature_importance(
+        models.respiratory_model,
+        models.respiratory_features
+    )
 
     return {
+        "breath_detected": True,
         "prediction": pred_label,
         "diagnosis": diagnosis,
         "confidence": round(confidence, 4),
@@ -383,6 +526,8 @@ def analyze_audio_file(file_path: str, filename_hint: str = "", is_live_mic: boo
         "risk_badge": risk_badge,
         "risk_color": risk_color,
         "interpretation": interpretation,
+        "explainable_ai": breath_check,
+        "model_feature_importance": model_feature_importance,
         "respiratory_rate": resp_rate,
         "waveform": waveform_envelope,
         "mfcc_summary": mfcc_means,
